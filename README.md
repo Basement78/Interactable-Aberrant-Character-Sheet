@@ -3,12 +3,13 @@
 An interactable character sheet & notebook for the first edition of **Aberrant**
 
 - Works out dice pools, Initiative, movement, soak and Quantum Pool as you fill in the sheet
+- Boards for pictures, drawings, and ideas
+- Notebook for personal organization
 - Tracks every point during character creation, then prices upgrades in XP once you're playing
 - Has a shop for weapons, armor and vehicles that you can equip straight onto the combat page
 - Explains almost everything on the sheet when you hover over it, with rulebook page numbers
-- Lets you write formulas like `=Intelligence + Mental Blast` in any number box
-- Boards for pictures, drawings, and ideas
-- Notebook for personal organization
+- Lets you write formulas like `=Intelligence + Mental Blast` in any number box or in the notebook
+- Automatic dice rolling with a dice at home mode for rolling your own dice
 - Has a dark mode, and saves your whole character in one file
 
 To use simply download the HTML file and launch it in a browser.

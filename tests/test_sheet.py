@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,9 +21,10 @@ addEventListener('load', async () => {
   const fails = [], q = s => document.querySelector(s), wait = ms => new Promise(r => setTimeout(r, ms));
   const ok = (pass, what) => { if (!pass) fails.push(what) };
   const T = t => `#dock [data-t=${t}]`;
-  const names = {'#save': 'Save file', '#new': 'New character', '#redit': 'Edit', '#more': 'More', '#open': 'Open file', '#print': 'Print / PDF', '#dark': 'Dark mode', [T('select')]: 'Select', [T('draw')]: 'Draw', [T('arrow')]: 'Arrow', '#color': 'Color', '#thick': 'Thickness', '#trash': 'Delete', '#shrink': 'Hide the drawing bar', '#bback': 'Background',
+  const names = {'#file': 'File', '#save': 'Save file', '#new': 'New character', '#redit': 'Edit', '#more': 'More', '#gear': 'Settings', '#history': 'History', '#open': 'Open file', '#print': 'Print / PDF', '#d20': 'Roll dice', '#dark': 'Dark mode', '#sound': 'Sounds', '#home': 'Dice at home', [T('select')]: 'Select', [T('draw')]: 'Draw', [T('arrow')]: 'Arrow', '#color': 'Color', '#thick': 'Thickness', '#trash': 'Delete', '#shrink': 'Hide the drawing bar', '#bback': 'Background',
     [T('erase')]: 'Erase', [T('text')]: 'Text', '#bpic': 'Add picture', '#undo': 'Undo', '#redo': 'Redo'};
   const tipText = () => q('#tip').hidden ? '' : q('#tip b').textContent;
+  const undoTop = () => { if (q('#pop')) q('#pop .x').click(); q('#history').click(); const b = q('#pop .back'); if (b) b.click(); if (q('#pop')) q('#pop .x').click() };
   const hover = async s => { q(s).dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse', buttons: 0})); await wait(600); return tipText() };
   const shown = s => !!q(s) && getComputedStyle(q(s)).display !== 'none';
   addEventListener('error', e => fails.push('page error: ' + e.message));
@@ -30,12 +32,16 @@ addEventListener('load', async () => {
     await wait(300);
     ok(document.querySelectorAll('.mark').length === +localStorage.getItem('test-drawn'), 'drawings survive a reload');
     ok(innerWidth === 400, 'narrow window is 400px wide');
+    ok(![...document.querySelectorAll('#bar *')].some(e => getComputedStyle(e).position === 'absolute' && e.getBoundingClientRect().right > document.documentElement.clientWidth), 'nothing put away in the bar makes the page scroll sideways');
     ok(shown('#dark .sun') && !shown('#dark .moon'), 'dark mode comes back with the sun showing');
-    q('#more').click(); q('#extra').getAnimations().forEach(a => a.finish()); q('#vboard').click(); await wait(100);
+    { const at = () => { const r = q('#gear').getBoundingClientRect(); return [r.left, r.top].map(Math.round) }, done = () => q('#fold').getAnimations({subtree: true}).forEach(a => a.finish()), a = at(); q('#gear').click(); done(); const b = at(); q('#gear').click(); done(); ok(Math.abs(a[0] - b[0]) < 8 && Math.abs(a[1] - b[1]) < 8, `... stays put in a narrow window (${a} to ${b})`) }
+    q('#vboard').click(); await wait(100);
     for (const s of Object.keys(names)) {
+      const f = q(s).closest('.extra'); if (f && !f.matches('.open')) { f.previousElementSibling.click(); f.parentNode.getAnimations({subtree: true}).forEach(a => a.finish()) }
       if (q(s).hidden) continue;   // Edit is only for finalized characters
       const r = q(s).getBoundingClientRect(), box = q(s).closest('#bar,#dbar').getBoundingClientRect();
       ok(r.width >= 34 && r.height >= 34, `${s} is big enough to click`);
+      if (s === '#sound') { const v = q('#vol').getBoundingClientRect(), m = q('#fold').getBoundingClientRect(); ok(v.left >= 0 && v.right <= innerWidth && v.top >= m.bottom - 1 && v.left < r.right && v.right > r.left - 40, `the volume slider drops under the menu in a narrow window (${[v.left, v.right, v.top, m.bottom].map(Math.round)})`) }
       ok(r.left >= 0 && r.right <= innerWidth && r.bottom <= box.bottom + 1, `${s} fits a narrow window`);
     }
     return parent.postMessage(fails, '*');
@@ -50,16 +56,26 @@ addEventListener('load', async () => {
       ok(q(s).textContent === t, `${s} keeps its words`);
     ok(q('#pts').textContent.startsWith('Points'), '#pts keeps its words');
 
-    const usable = s => shown(s) && getComputedStyle(q(s)).visibility === 'visible' && q(s).getBoundingClientRect().right <= q('#extra').getBoundingClientRect().right + 1, still = async () => { (q('#fold') || q('#extra')).getAnimations({subtree: true}).forEach(a => a.finish()); await wait(20) }, slide = async () => { q('#more').click(); await still() };
-    ok(shown('#more') && !usable('#new') && q('#extra').getBoundingClientRect().width < 1, 'New character is tucked away');
-    await slide(); ok(usable('#new') && !shown('#redit') && q('#more').getAttribute('aria-expanded') === 'true', '... slides it open');
-    ok(q('#new').getBoundingClientRect().left >= q('#more').getBoundingClientRect().right, 'beside the ... button');
+    const usable = s => shown(s) && getComputedStyle(q(s)).visibility === 'visible' && q(s).getBoundingClientRect().right <= q('#extra').getBoundingClientRect().right + 1, still = async () => { (q('#fold') || q('#extra')).getAnimations({subtree: true}).forEach(a => a.finish()); await wait(20) }, slide = async () => { q('#gear').click(); await still() };
+    ok(shown('#gear') && !usable('#history') && q('#extra').getBoundingClientRect().width < 1, 'History is tucked away');
+    await slide(); ok(usable('#history') && q('#gear').getAttribute('aria-expanded') === 'true', '... slides it open'); ok(['#history', '#sound', '#home', '#dark'].every(s => { const r = q(s).getBoundingClientRect(), b = q('#extra').getBoundingClientRect(); return r.left >= b.left - 1 && r.right <= b.right + 1 }), 'every button in the folder shows in full');
+    ok(q('#history').getBoundingClientRect().right <= q('#gear').getBoundingClientRect().left, 'to the left of the ... button');
     const shade = () => q('#fold') && getComputedStyle(q('#fold')).backgroundColor, inside = x => { const f = q('#fold').getBoundingClientRect(), r = q(x).getBoundingClientRect(); return r.left >= f.left && r.right <= f.right };
-    ok(shade() && shade() !== 'rgba(0, 0, 0, 0)' && shade() !== getComputedStyle(q('#new')).backgroundColor && inside('#more') && inside('#new'), 'one shaded region holds the ... and its options');
-    await slide(); ok(!usable('#new') && q('#more').getAttribute('aria-expanded') === 'false', '... again closes it');
+    ok(shade() && shade() !== 'rgba(0, 0, 0, 0)' && shade() !== getComputedStyle(q('#history')).backgroundColor && inside('#gear') && inside('#history'), 'one shaded region holds the ... and its options');
+    await slide(); ok(!usable('#history') && q('#gear').getAttribute('aria-expanded') === 'false', '... again closes it');
     ok(shade() === 'rgba(0, 0, 0, 0)', 'no shading while closed');
-    await slide(); document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); await still(); ok(!usable('#new'), 'a click elsewhere closes it');
-    await slide(); q('#more').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await still(); ok(!usable('#new'), 'Escape closes it');
+    await slide(); document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); await still(); ok(!usable('#history'), 'a click elsewhere closes it');
+    await slide(); q('#gear').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await still(); ok(!usable('#history'), 'Escape closes it');
+    { // Save, Open and Print share a File folder
+      const box = s => q(s).getBoundingClientRect(), held = ['#save', '#open', '#print'], out = () => held.filter(s => getComputedStyle(q(s)).visibility === 'visible' && box(s).right <= box('#files').right + 1).length, done = async () => { document.querySelectorAll('.fold').forEach(f => f.getAnimations({subtree: true}).forEach(a => a.finish())); await wait(20) }, press = async s => { q(s).click(); await done() };
+      ok(q('#file') && q('#files') && held.every(s => q(s).closest('#files')), 'one File folder holds Save, Open and Print');
+      if (q('#files')) {
+        ok(out() === 0 && box('#files').width < 1, 'tucked away at first'); await press('#file'); ok(out() === 3 && q('#file').getAttribute('aria-expanded') === 'true', 'File slides them open');
+        await press('#gear'); ok(out() === 0 && usable('#history'), 'opening the other folder closes this one'); await press('#file'); ok(out() === 3 && !usable('#history'), 'and the other way around');
+        document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); await done(); ok(out() === 0, 'a click elsewhere closes it'); await press('#file'); q('#file').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await done(); ok(out() === 0, 'and so does Escape');
+        ok(box('#file').left < box('#d20').left && box('#d20').right < box('#more').left && box('#more').right < box('#views').left && box('#gear').left > box('#status').left && box('#gear').right < box('#pts').left && q('#dark').closest('#extra'), 'File, the d20 and ... sit on the left, the gear beside Points with dark mode in it'); { const v = s => getComputedStyle(q(s)).visibility === 'visible' && box(s).right <= box('#tray').right + 1; ok(!v('#new'), 'New character is tucked away'); q('#redit').hidden = false; await press('#more'); ok(v('#new') && v('#redit') && out() === 0 && !usable('#dark') && box('#new').left >= box('#more').right, '... slides out New character and Edit'); q('#redit').hidden = true; await press('#more'); ok(!v('#new'), 'and puts them away') } { const x = box('#gear').left; await press('#gear'); ok(Math.abs(box('#gear').left - x) < 8, 'and ... stays put when it opens'); await press('#gear') }
+        const was = print; let n = 0; window.print = () => n++; await press('#file'); await press('#print'); window.print = was; ok(n === 1 && out() === 0, 'choosing one does its job and closes the folder') }
+    }
     await slide();
     ok(await hover('#save') === 'Save file (Ctrl+S)', 'Save shows its shortcut');
     ok(await hover('#open') === 'Open file' && q('#tip p'), 'Open file shows its name and explanation');
@@ -99,7 +115,7 @@ addEventListener('load', async () => {
     const y0 = sheet()[0].y; [...document.querySelectorAll('.sm.plus')].find(b => b.getAttribute('aria-label') === 'Add an ability under Appearance').click(); await wait(50);
     ok(sheet()[0].y > y0 + 5, 'the arrow moves down with the rows when a line is added');
     ok(document.querySelectorAll('#p1 .mh').length === 2, 'the handles survive a redraw');
-    const y1 = sheet()[0].y; q('#undo').click(); ok(sheet()[0].c !== '#111111' && Math.abs(sheet()[0].y - y1) < 1, 'Undo after adding a line keeps the arrow beside its row');
+    { const y1 = sheet()[0].y; q('#undo').click(); ok(Math.abs(sheet()[0].y - y0) < .01 && sheet()[0].c === '#111111', `Undo takes the line away again and the arrow moves back with it (${y0}, ${sheet()[0].y})`); q('#undo').click(); ok(sheet()[0].c !== '#111111', 'the next Undo takes back the color'); q('#redo').click(); q('#redo').click(); ok(Math.abs(sheet()[0].y - y1) < .01 && sheet()[0].c === '#111111', 'Redo goes forward through both'); q('#undo').click(); q('#undo').click(); [...document.querySelectorAll('.sm.plus')].find(b => b.getAttribute('aria-label') === 'Add an ability under Appearance').click(); await wait(50); ok(q('#redo').getAttribute('aria-disabled') === 'true', 'a new change ends the redo line') }
     const dot = q('#p1 .hit'), db = dot.getBoundingClientRect(), pr = pg.getBoundingClientRect(), k = 759 / pr.width;
     const dx = (db.left + db.width / 2 - pr.left) * k, dy = (db.top + db.height / 2 - pr.top) * k, n = sheet().length;
     q(T('draw')).click(); stroke([dx - 30, dy], [dx - 10, dy], [dx + 10, dy], [dx + 30, dy]); ok(sheet().length === n + 1, 'the pencil draws');
@@ -125,6 +141,9 @@ addEventListener('load', async () => {
       abil.slice(0, 4).forEach(five); ok(has('1/6 ability dots'), `one dot of a pack of 6 (${lines().join(', ')})`);
       ok(has('7 ability dots') && !has('7/'), 'bonus points buy single dots, so they have no maximum');
       five(abil[4]); ok(has('3/6 ability dots'), 'three dots of the pack');
+      { const li = [...document.querySelectorAll('#points .part')]; ok(li.length === 1 && /3\/6 ability dots/.test(li[0].textContent), `an unfinished pack is marked (${li.map(x => x.textContent)})`);
+        li[0].dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse', buttons: 0})); await wait(700); const s = q('#tip').hidden ? '' : q('#tip').textContent; ok(/6 ability dots/.test(s) && /3 more/.test(s) && /free/.test(s), `and hovering explains it (${s})`);
+        document.body.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'})) }
       ['Dexterity.5.d', 'Dexterity.6.d'].forEach(five); ok(has('7/12 ability dots'), `a second pack raises the maximum (${lines().join(', ')})`);
       [...abil, 'Dexterity.5.d', 'Dexterity.6.d'].forEach(k => { for (let i = 4; i >= 0; i--) q(`#p1 [data-k="${k}"]`).querySelectorAll('.hit')[i].dispatchEvent(new MouseEvent('click', {bubbles: true})) }) }
     q('#pts').click(); await wait(50);
@@ -139,21 +158,213 @@ addEventListener('load', async () => {
       const picked = i => { const b = q(`#points [aria-label="Level of power ${i}"] [aria-pressed=true]`); return b && b.textContent };
       ok(adv() && !adv().open, 'Advanced starts closed');
       ok(inAdv('Extra Initiative') && inAdv('Extra Quantum Pool'), 'extras are in Advanced');
+      const rule = on => [...q('#points [aria-label="Mega-Attributes and powers need high enough scores"]').children].find(b => b.textContent === (on ? 'On' : 'Off')).click(), said = () => q('#toast') ? q('#toast').textContent : document.body.textContent;
+      const level = (k, n) => { const now = V()[k] ?? 1; if (now !== n) dots(k, n) }, name = (k, t) => { const f = q(`#p1 [data-k="${k}"]`), go = e => f.dispatchEvent(new FocusEvent(e, {bubbles: true})); go('focusin'); f.value = t; f.dispatchEvent(new Event('input', {bubbles: true})); go('focusout') };
+      const marked = k => q(`#p1 [data-k="${k}"]`).matches('.halt'), text = k => q(`#p1 [data-k="${k}"]`).value;
+      {   // ---- limits stop you ----
+        type('pow.0', 'Warp'); dots('pow.d0', 2); ok(!V()['pow.d0'] && marked('quantum') && /Warp needs Quantum 3/.test(said()), `a power needs its Quantum first (${V()['pow.d0']})`);
+        dots('quantum', 3); dots('pow.d0', 2); ok(V()['pow.d0'] === 2 && !marked('quantum'), 'and then it can be bought');
+        dots('quantum', 2); ok(V().quantum === 3 && /Warp needs Quantum 3/.test(said()), 'Quantum cannot drop below what a power needs');
+        dots('pow.d0', 0); type('mega.0', 'Mega-Strength'); dots('mega.d0', 3); ok((V()['mega.d0'] || 0) <= 1 && marked('a.Strength') && /Strength 2/.test(said()), `a Mega-Attribute stops at its attribute (${V()['mega.d0']})`);
+        dots('a.Strength', 3); dots('mega.d0', 3); ok(V()['mega.d0'] === 3, 'raising the attribute makes room');
+        dots('a.Strength', 1); ok(V()['a.Strength'] === 3 && marked('mega.d0'), 'which then cannot be lowered under it');
+        name('mega.0', 'Mega-Wits'); ok(text('mega.0') === 'Mega-Strength' && /Mega-Wits 3 needs Wits 3/.test(said()), `renaming cannot break the rule either (${text('mega.0')})`);
+        dots('mega.d0', 0); type('mega.0', ''); dots('a.Strength', 1);
+        type('pow.0', 'Glow Hands'); dots('pow.d0', 3); q('#points [aria-label="Level of power 1"]').children[0].click(); name('pow.0', 'Nothing Like It'); ok(text('pow.0') === 'Nothing Like It', 'a legal new name is kept');
+        q('#points [aria-label="Highest starting Taint"]').value = '2'; q('#points [aria-label="Highest starting Taint"]').onchange(); press('More Nothing Like It'); press('More Nothing Like It'); press('More Nothing Like It'); ok(V()['tn.pow.d0'] === 2, `Taint has a limit too (${V()['tn.pow.d0']})`);
+        [...document.querySelectorAll('#points button')].find(b => b.textContent === 'By the book').click(); [...document.querySelectorAll('#points button')].find(b => b.textContent === 'Choose for me').click(); dots('pow.d0', 0); type('pow.0', '');
+        dots('quantum', 1); rule(0); type('pow.0', 'Warp'); dots('pow.d0', 1); ok(V()['pow.d0'] === 1, 'the house rule lifts it'); rule(1);
+        ok(/Warp needs Quantum 3/.test(panel()), 'a sheet that no longer fits says why'); [...document.querySelectorAll('#points button')].find(b => b.textContent === 'Finalize character').click();
+        ok(/Warp needs Quantum 3/.test(q('#pop').textContent) && ![...document.querySelectorAll('#pop button')].some(b => b.textContent === 'Finalize'), 'and cannot be finalized'); [...document.querySelectorAll('#pop button')].find(b => b.textContent === 'Keep editing').click();
+        [...q('#points [aria-label="Mode"]').children][1].click(); ok(V().mode !== 'play', 'or switched to playing'); if (q('#pop')) [...document.querySelectorAll('#pop button')].find(b => b.textContent === 'Keep editing').click();
+        dots('pow.d0', 0); type('pow.0', ''); rule(0);
+      }
+      {   // ---- Extras on powers ----
+        const ex = () => q('#p1 .sm.ext'), chip = t => [...document.querySelectorAll('#pop .chip')].find(b => b.textContent === t), xp = () => q('#points .big').firstChild.value, shut = () => { if (q('#pop')) q('#pop .x').click() };
+        ok(ex() && ex().hidden, 'an empty line has no Extra button');
+        type('pow.0', 'Claws'); dots('pow.d0', 3); ok(!ex().hidden && ex().textContent === '+ Extra' && nova() === '3 of 30', `a level 1 power can take an Extra (${nova()})`);
+        ex().click(); chip('+ Area').click(); ok(nova() === '9 of 30' && ex().textContent === 'Area', `one Extra makes it level 2 (${nova()}, ${ex().textContent})`);
+        chip('+ Homing').click(); ok(nova() === '15 of 30' && ex().textContent === '2 Extras' && /Area, Homing/.test(text('pow.0.b')), `two make it level 3 (${nova()}, ${text('pow.0.b')})`);
+        ok(!chip('+ Range') && /no more/i.test(q('#pop').textContent), 'and that is as many as it can have'); chip('Homing ×').click(); ok(nova() === '9 of 30' && chip('+ Range'), 'removing one lowers the price'); shut();
+        ok(/Claws \(Area\)/.test(panel()), 'the receipt names it');
+        name('pow.0', 'Warp'); ok(text('pow.0') === 'Claws' && /level 3/.test(said()), `a level 3 power cannot have one (${text('pow.0')})`);
+        type('pow.0', 'Quantum Bolt'); dots('pow.d0', 5); ok(nova() === '25 of 30', `level 2 with an Extra costs as level 3 (${nova()})`); ex().click(); ok(!chip('+ Homing'), 'and level 2 takes one'); shut();
+        ex().click(); chip('Area ×').click(); shut(); q('#points [aria-label="Taint dots when nova points run out"]').children[0].click();
+        const more = [...document.querySelectorAll('.plus')].find(b => b.textContent === '+ Power'); if (!q('#p1 [data-k="pow.1"]')) more.click();
+        type('pow.1', 'Flight'); dots('pow.d1', 5); ok(nova() === '30 of 30', `full (${nova()})`); ex().click(); chip('+ Area').click();
+        ok(!V()['px.0'] && [...document.querySelectorAll('#points .meter.stop')].length === 1 && nova() === '30 of 30', 'an Extra you cannot afford is stopped'); shut();
+        dots('pow.d1', 0); type('pow.1', ''); type('pow.0', 'Claws'); dots('pow.d0', 3);
+        [...q('#points [aria-label="Mode"]').children][1].click(); ok(V().mode === 'play', 'playing'); { const i = q('#points .award input'); i.value = 50; i.closest('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})) }
+        const buy = t => [...document.querySelectorAll('#pop button')].find(b => b.textContent.startsWith(t));
+        ex().click(); chip('+ Area').click(); ok(buy('Buy for 9 XP') && buy('Buy tainted for 5 XP'), `in play it costs the difference (${q('#pop').textContent})`);
+        const had = V()['taint.b'] || 0; buy('Buy tainted').click(); shut(); ok(xp() === '45' && ex().textContent === 'Area' && V()['taint.b'] === had + 1, `tainted, it is half and adds one Taint (${xp()}, ${V()['taint.b']})`);
+        undoTop(); ok(xp() === '50' && ex().textContent === '+ Extra' && !V()['taint.b'], `undo gives both back (${xp()})`);
+        { // the tracker above it
+          const type = (k, v) => { const e = q(`.page [data-k="${k}"]`); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})) }, P = t => [...document.querySelectorAll('#points button')].find(b => b.textContent === t || b.getAttribute('aria-label') === t), chip = t => [...document.querySelectorAll('#pop button')].find(b => b.textContent === t), row = n => [...document.querySelectorAll('#points .vital')].find(e => e.dataset.n === n), said = n => row(n).querySelector('.row b').textContent, real = Math.random, undo = () => q('#toast button').click(), marks = () => Object.keys(V()).filter(k => /^hp\.\d+\.x$/.test(k) && V()[k]).sort((a, b) => a.split('.')[1] - b.split('.')[1]).map(k => k.split('.')[1] + ['', '/', 'X'][V()[k]]).join(' ');
+          ok(['Health', 'Quantum', 'Willpower'].every(row), 'the panel tracks health, quantum and Willpower'); { const y = s => [...document.querySelector('#points').children].findIndex(e => e.matches(s)); ok(q('#points .wallet .store') && y('.wallet') >= 0 && y('.wallet') < y('.track1'), 'the shop is inside the XP box, above the tracker') }
+          if (row('Health')) {
+            ok(/Unhurt/.test(said('Health')), `health says how you are (${said('Health')})`); if (P('Fill in the usual levels')) P('Fill in the usual levels').click(); ok(q('[data-k="hp.3"]').value === 'Wounded' && q('[data-k="hp.3.p"]').value === '-2', 'the usual health levels can be filled in');
+            P('Take damage').click(); chip('Lethal').click(); chip('1').click(); P('Take damage').click(); chip('Bashing').click(); chip('2').click(); ok(marks() === '0X 1/ 2/' && /Injured/.test(said('Health')) && /−1/.test(said('Health')), `damage marks levels, lethal first (${marks()}, ${said('Health')})`);
+            P('Take damage').click(); chip('Lethal').click(); chip('1').click(); ok(marks() === '0X 1X 2/ 3/' && /Wounded.*−2/.test(said('Health')), `lethal pushes bashing down (${marks()})`); undo(); ok(marks() === '0X 1/ 2/', 'and can be undone');
+            P('Take damage').click(); chip('Bashing').click(); chip('5').click(); ok(marks() === '0X 1X 2/ 3/ 4/ 5/ 16/' && /Incapacitated/.test(said('Health')), `a full chart turns bashing into lethal (${marks()})`);
+            P('Heal').click(); chip('All bashing').click(); ok(marks() === '0X 1X', `healing takes marks off (${marks()})`); P('Heal').click(); chip('Everything').click(); ok(!marks() && /Unhurt/.test(said('Health')), 'all of them if you like');
+            const full = () => said('Quantum').split(' of ').map(Number), [now, max] = full(); ok(now === max && max === 20 + 2 * (V().quantum || 1) + (V()['pool.b'] || 0), `quantum counts what is left (${now} of ${max})`);
+            for (let i = 0; i < 12; i++) P('Spend 1 Quantum').click(); ok(full()[0] === max - 12 && V()['pool.s'] === 12, 'spending marks the boxes'); P('Spend 1 Willpower').click(); const wp = said('Willpower');
+            P('Rest').click(); ok(/4 an hour/.test(q('#pop').textContent), 'rest shows its rate'); [...document.querySelectorAll('#pop button')].find(b => /^Take it easy/.test(b.textContent)).click(); ok(full()[0] === max - 10, `an easy hour gives 2 back (${full()})`); P('Rest').click(); [...document.querySelectorAll('#pop button')].find(b => /^Rest fully/.test(b.textContent)).click(); ok(full()[0] === max - 6, 'full rest gives 4');
+            P('Rest').click(); [...document.querySelectorAll('#pop button')].find(b => /^Sleep/.test(b.textContent)).click(); ok(full()[0] === max && said('Willpower') !== wp && !V()['will.s'], `a night fills it and returns 1 Willpower (${full()}, ${said('Willpower')})`); undo(); ok(full()[0] === max - 6 && said('Willpower') === wp, 'which can be undone');
+            Math.random = () => .7; P('Roll initiative').click(); ok(+q('#pop .rolled b').textContent === 8 + +q('[data-k="init"]').value, `initiative is a die and your score (${q('#pop .rolled').textContent})`); shut();
+            P('Roll an ability').click(); [...document.querySelectorAll('#pop .good')].find(e => e.querySelector('b').textContent === 'Endurance').querySelector('button').click(); { const n = +q('[data-k="Stamina.0.n"]').value; ok(+q('#pop .rolled b').textContent === n && /success/.test(q('#pop .rolled').textContent), `abilities roll their pool (${q('#pop .rolled').textContent})`) } shut();
+            { ok(row('Taint') && /^0 of 10/.test(said('Taint')) && !q('#points .abs'), `Taint is tracked (${row('Taint') && said('Taint')})`);
+              if (row('Taint')) { const d = q('#p1 [data-k="taint"]').querySelectorAll('.hit'); d[4].dispatchEvent(new MouseEvent('click', {bubbles: true})); ok(/^5 of 10/.test(said('Taint')) && /2 more/.test(row('Taint').textContent), `it says how many aberrations are missing (${row('Taint').textContent})`);
+                type('ab.0', 'Scales, Third eye'); const l = [...document.querySelectorAll('#points .abs>*')]; ok(l.map(e => e.textContent).join() === 'Scales,Third eye' && !/more/.test(row('Taint').textContent), `and lists yours (${l.map(e => e.textContent)})`); document.activeElement.blur(); await wait(300); document.body.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'})); const chip1 = q('#points .abs>*'); chip1.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse', buttons: 0})); await wait(800); ok(!q('#tip').hidden && /hardened/.test(q('#tip').textContent), `with what each one means (${q('#tip').hidden}, ${q('#tip').textContent}, ${chip1.isConnected}, ${!!q('#pop')})`);
+                P('Gain 1 temporary Taint').click(); ok(V()['taint.s'] === 1 && /1 temporary/.test(row('Taint').textContent), 'temporary Taint has its own count'); P('Lose 1 temporary Taint').click(); ok(!V()['taint.s'], 'up and down'); type('ab.0', ''); d[0].dispatchEvent(new MouseEvent('click', {bubbles: true})); if (V()['taint.b']) d[0].dispatchEvent(new MouseEvent('click', {bubbles: true})) } }
+            const left = full()[0]; const use = [...document.querySelectorAll('#points .deed')].find(e => /Claws/.test(e.textContent)); ok(use, 'powers are listed'); if (use) { use.querySelector('button').click(); ok(full()[0] === left - 1, `using one spends its quantum (${full()}, was ${left})`); shut() }
+            { const on = s => { const b = q(s); return b && !b.hidden ? b : null }, u = on('.page .deedp'); ok(u && u.textContent === 'Use, 1', `the sheet has a Use button by the power (${u && u.textContent})`); if (u) { const bg = e => getComputedStyle(e).backgroundColor, pu = [...document.querySelectorAll('#points .deed button')].find(b => /^Use/.test(b.textContent)); await wait(300); ok(bg(u) === 'rgb(71, 77, 198)' && pu && bg(pu) === bg(u), `Use stands out on the sheet and in the panel (${bg(u)}, ${pu && bg(pu)})`); const l = full()[0]; u.click(); ok(full()[0] === l - 1 && /spent/.test(q('#toast').textContent), 'which does the same thing'); undo(); ok(full()[0] === l, 'and undoes'); shut() }
+              ok(!on('.page .deeda'), 'an empty attack line has no button'); type('at.0', 'Claws'); type('at.acc0', '5'); type('at.dmg0', '4d10 L'); await wait(30); const a = on('.page .deeda'); ok(a && a.textContent === 'Attack, 1', `attacks have one too (${a && a.textContent})`);
+              { const n = q('.page [data-k="at.0"]').getBoundingClientRect(), r = a.getBoundingClientRect(), mid = r.top + r.height / 2; ok(mid > n.top && mid < n.bottom && r.right <= n.left + 1, `it sits in front of the name (${[n.right, r.left, n.top, mid, n.bottom].map(Math.round)})`) }
+              { const gap = (b, k) => { const n = q(`.page [data-k="${k}"]`).getBoundingClientRect(), r = b.getBoundingClientRect(); return [n.left - r.right, r.width, r.height, (n.top + n.bottom - r.top - r.bottom) / 2].map(v => Math.round(v)) }, p = q('.page .deedp:not([hidden])'), g = [gap(a, 'at.0'), p && gap(p, 'pow.0')]; ok(p && g[0].every((v, i) => Math.abs(v - g[1][i]) <= 1), `powers have the same button in the same place (${JSON.stringify(g)})`); const x = q('.page .ext:not([hidden])').getBoundingClientRect(), m = q('.page [data-k="pow.0.b"]').getBoundingClientRect(); ok(x.left >= m.right - 1 && x.top >= m.top - 1, 'and Extras sit at the end of the notes') }
+              if (a) { const see = async e => { e.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse', buttons: 0})); await wait(600); const s = q('#tip').hidden ? '' : q('#tip').textContent; e.dispatchEvent(new PointerEvent('pointerout', {bubbles: true, pointerType: 'mouse'})); q('#tip').hidden = true; return s }, red = e => getComputedStyle(e).backgroundColor;
+                const pb = [...document.querySelectorAll('#points .deed .hitb')].find(b => /Claws/.test(b.getAttribute('aria-label')));
+                for (const [w, e] of [['sheet', a], ['panel', pb]]) { ok(e && e.matches('.hitb'), `Attack stands out on the ${w}`); const s = e ? await see(e) : ''; ok(/Rolls 5 dice/.test(s) && /4 dice of lethal damage/.test(s) && /1 quantum point/.test(s) && s.includes('You have ' + full()[0]), `hovering it says what will happen, on the ${w} (${s})`) }
+                ok(red(a) === red(pb) && red(a) !== red([...document.querySelectorAll('.page .plus')].find(b => !b.hidden && !b.matches('.hitb'))), 'in its own color') }
+              if (a) { const l = full()[0]; a.click(); ok(full()[0] === l - 1 && q('#pop .rolled') && [...document.querySelectorAll('#pop button')].some(b => /^Roll damage/.test(b.textContent)), 'it rolls to hit, then damage'); undo(); shut() }
+              { const chip = t => [...document.querySelectorAll('#pop button')].find(b => b.textContent === t), text = () => q('#pop').textContent, pressed = () => [q('#home').getAttribute('aria-pressed'), JSON.parse(localStorage.getItem('aberrant-sheet:home'))].join(); q('#home').click(); await wait(300); ok(pressed() === 'true,true', 'Dice at home turns on in settings and is remembered');
+                on('.page .deeda').click(); ok(q('#pop .rolled b').textContent === '5d10' && chip('0') && chip('5') && !chip('6') && /7 or more/.test(text()), `an attack says what to roll (${text()})`);
+                chip('3').click(); ok(q('#pop .rolled b').textContent === '3' && chip('Roll damage, 6 dice'), `your result carries on to damage (${text()})`); chip('Change').click(); ok(chip('5'), 'you can change it'); chip('3').click(); chip('Roll damage, 6 dice').click(); ok(q('#pop .rolled b').textContent === '6d10', 'damage says what to roll too'); chip('4').click(); ok(q('#pop .rolled b').textContent === '4' && /lethal/.test(text()), 'and adds it up'); undo(); shut();
+                P('Roll initiative').click(); ok(q('#pop .rolled b').textContent === '1d10' && chip('10') && !chip('0'), 'initiative asks what the die showed'); chip('8').click(); ok(+q('#pop .rolled b').textContent === 8 + +q('[data-k="init"]').value, 'and adds your score'); chip('Change').click(); chip('Roll for me').click(); ok(chip('Roll again'), 'the sheet can still roll one for you'); shut();
+                q('#d20').click(); ok(q('#pop .home').getAttribute('aria-pressed') === 'true', 'the dice menu has the same switch'); const see = e => [getComputedStyle(e).backgroundColor, getComputedStyle(e.querySelector('svg > .off')).display, e.textContent].join(), lit = [see(q('#home')), see(q('#pop .home'))]; ok(lit.every(s => s === 'rgb(255, 214, 102),none,'), `both are only a symbol, lit while dice are at home (${lit.join(' / ')})`); q('#pop .home').dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'})); await wait(900); ok(!q('#tip').hidden && /Dice at home/.test(q('#tip').textContent), 'hovering explains it'); q('#pop .home').click(); ok(pressed() === 'false,false', 'and either one changes both'); ok([q('#home'), q('#pop .home')].every(e => /,(inline|block),$/.test(see(e)) && !/255, 214/.test(see(e))), `crossed out while the sheet rolls (${see(q('#pop .home'))})`); shut(); on('.page .deeda').click(); ok(chip('Roll again'), 'off, the sheet rolls again'); undo(); shut() }
+              { const p = on('.page .deedp'); ok(p && p.textContent === 'Attack, 1', 'a power with its own attack line attacks'); if (p) { p.click(); ok(q('#pop .rolled'), 'from there as well'); undo(); shut() } }
+              [...document.querySelectorAll('#points [aria-label="Mode"] button')][0].click(); await wait(30); ok(!on('.page .deeda') && !on('.page .deedp'), 'they wait until you are playing'); [...document.querySelectorAll('#points [aria-label="Mode"] button')][1].click(); await wait(30); ok(on('.page .deeda'), 'and come back') }
+            type('at.0', 'Test blade'); type('at.acc0', '5'); type('at.dmg0', '4d10 L [2]'); await wait(30); const hit = [...document.querySelectorAll('#points .deed')].find(e => /Test blade/.test(e.textContent)); ok(hit, 'so are attacks'); if (hit) { hit.querySelector('button').click(); ok(+q('#pop .rolled b').textContent === 5, `an attack rolls its accuracy (${q('#pop .rolled').textContent})`); [...document.querySelectorAll('#pop button')].find(b => /^Roll damage/.test(b.textContent)).click(); ok(+q('#pop .rolled b').textContent === 10 && /8 dice/.test(q('#pop').textContent) && /soak/.test(q('#pop').textContent), `then damage, with a die for each extra success (${q('#pop').textContent})`); shut() }
+            P('Take damage').click(); chip('Lethal').click(); chip('4').click(); [...document.querySelectorAll('#points .deed')].find(e => /Test blade/.test(e.textContent)).querySelector('button').click(); ok(+q('#pop .rolled b').textContent === 3, `being Wounded takes 2 dice off (${q('#pop').textContent})`); shut(); P('Heal').click(); chip('Everything').click(); Math.random = real;
+            for (const k of ['at.0', 'at.acc0', 'at.dmg0']) type(k, ''); while (full()[0] < max) P('Regain 1 Quantum').click(); while (V()['will.s']) P('Regain 1 Willpower').click();
+          }
+        }
+        { // the history
+          const H = () => JSON.parse(localStorage.getItem('aberrant-sheet:last')).hist || [], line = x => x.filter(y => y !== undefined && y !== '').join('|'), last = () => H().length ? H().at(-1).l.map(line).join(' ; ') : '', put = (k, v) => { const e = q(`.page [data-k="${k}"]`); e.focus(); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); document.activeElement.blur() }, P = t => [...document.querySelectorAll('#points button')].find(b => b.textContent === t || b.getAttribute('aria-label') === t), chip = t => [...document.querySelectorAll('#pop button')].find(b => b.textContent === t), rows = () => [...document.querySelectorAll('#pop .jot')], open = () => { shut(); q('#history').click() }, note = () => q('#pop .note') ? q('#pop .note').textContent : '', flatV = () => JSON.stringify(Object.entries(V()).filter(([k, v]) => v !== '' && v !== 0 && k !== 'buys').sort((a, b) => a[0] < b[0] ? -1 : 1)), left = () => +q('#points .big').firstChild.value;
+          ok(![...document.querySelectorAll('#points h2')].some(e => e.textContent === 'History'), 'the XP window has no list of its own');
+          const start = flatV(), xp0 = left(), series = q('.page [data-k="series"]').value, n0 = H().length;
+          { const e = q('.page [data-k="series"]'); e.focus(); for (const v of ['A', 'Ab', 'Abc']) { e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})) } document.activeElement.blur() } ok(H().length === n0 + 1 && /^Series/.test(last()) && /Abc$/.test(last()), `typing is one entry (${last()})`);
+          P('Spend 1 Quantum').click(); ok(/^Quantum spent\|0\|1$/.test(last()), `spending is recorded (${last()})`);
+          P('Take damage').click(); chip('Lethal').click(); chip('1').click(); ok(/^Bruised.*lethal$/.test(last()), `so is damage (${last()})`);
+          { const i = q('#points .big input'); i.focus(); i.value = xp0 + 7; i.dispatchEvent(new Event('change', {bubbles: true})); ok(left() === xp0 + 7 && /^XP earned\|\d+\|\d+$/.test(last()), `XP can be typed in (${left()}, ${last()})`); q('#points .big input').value = 'x'; q('#points .big input').dispatchEvent(new Event('change', {bubbles: true})); ok(left() === xp0 + 7, 'but only as a number') }
+          { const real = window.confirm; window.confirm = () => true; [...document.querySelectorAll('.page .plus')].find(b => b.textContent === '+ Attack').click(); const ks = [...document.querySelectorAll('.page [data-k]')].map(e => e.dataset.k).filter(k => /^at\.\d+$/.test(k)); put(ks.at(-1), 'Old spear'); [...document.querySelectorAll('.page .rm')].filter(b => /^Remove Attack/.test(b.getAttribute('aria-label'))).at(-1).click(); window.confirm = real; ok(/^Removed attack\|Old spear$/.test(last()), `removing a line says what went (${last()})`);
+            open(); ok(/Old spear/.test(rows()[0].textContent) && /Today/.test(q('#pop').textContent) && /\d:\d\d/.test(rows()[0].querySelector('time').textContent) && /\d{4}/.test(rows()[0].querySelector('time').textContent), `newest first, each with its date and time (${rows()[0].textContent})`);
+            ok(document.querySelectorAll('#pop .back').length === 1 && !q('#pop .jot .back'), 'there is one Undo, for the newest change') }
+          { const key = (k, o = {}) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', {key: k, ctrlKey: true, bubbles: true, cancelable: true, ...o})), n = H().length, end = flatV(), spear = () => Object.values(V()).includes('Old spear');
+            q('#pop .back').click(); ok(spear() && H().length === n - 1 && !/Removed/.test(last()) && q('#pop .jot'), `Undo takes back the newest change and drops it from the list (${last()})`); ok(/Redo/.test(q('#pop .redo').textContent) && !q('#pop .redo').disabled, 'then Redo is offered'); q('#pop .redo').click(); ok(!spear() && H().length === n && flatV() === end, 'Redo puts both back'); shut(); document.activeElement.blur();
+            const steps = H().length - n0; for (let i = 0; i < steps; i++) key('z'); ok(flatV() === start && H().length === n0 && left() === xp0, `Ctrl+Z walks all the way back (${steps} steps, ${H().length - n0} left, ${flatV() === start})`); ok(q('.page [data-k="series"]').value === series, 'on the page too');
+            for (let i = 0; i < steps; i++) i % 2 ? key('y') : key('Z', {shiftKey: true}); ok(flatV() === end && H().length === n, 'Ctrl+Y and Ctrl+Shift+Z walk forward again');
+            { const e = q('.page [data-k="series"]'); e.focus(); e.value = 'Typed'; e.dispatchEvent(new Event('input', {bubbles: true})); key('z'); ok(V().series === 'Abc' && q('.page [data-k="series"]').value === 'Abc' && document.activeElement.dataset.k === 'series', `it works while the cursor is in a box (${V().series})`); key('y'); ok(V().series === 'Typed', 'redo as well'); key('z'); document.activeElement.blur() }
+            { P('Spend 1 Quantum').click(); const m = H().length; q('#toast button').click(); ok(H().length === m - 1 && V()['pool.s'] === 1, 'the Undo in a message is the same undo') }
+            { const off = s => q(s).getAttribute('aria-disabled') === 'true', m = H().length; await wait(20); ok(!off('#tundo') && !off('#tredo') && q('#tredo').getBoundingClientRect().right <= q('#gear').getBoundingClientRect().left, 'Undo and Redo are in the top bar, left of the ...'); q('#tredo').click(); await wait(20); ok(H().length === m + 1 && off('#tredo'), 'Redo there works, and fades with nothing left'); q('#tundo').click(); ok(H().length === m, 'so does Undo') }
+            { const had = q('.page [data-k="nova"]').value; put('nova', 'The Curio'); ok(q('#pts .nm').textContent === 'The Curio' && q('#pts .xpb').textContent === `${left()} XP`, `the XP button carries the Nova Name (${q('#pts').textContent})`); key('z'); ok(q('.page [data-k="nova"]').value === had && (had || q('#pts').textContent === `${left()} XP`), 'or only the XP without one') }
+            P('Spend 1 Quantum').click(); const m = H().length; key('y'); ok(H().length === m, 'a new change ends the redo line'); key('z');
+            open(); { const r = rows().find(e => /Abc/.test(e.textContent)); r.querySelector('.to').click(); ok(V().series === 'Abc' && !V()['pool.s'] && !V()['hp.0.x'] && left() === xp0 && H().length === n0 + 1, `rolling back undoes everything after it (${H().length - n0})`); while (!q('#pop .redo').disabled) q('#pop .redo').click(); ok(V()['pool.s'] === 2, 'and Redo can bring it all back, with what was undone before'); q('#pop .back').click(); ok(flatV() === end, 'step by step') }
+            shut(); document.activeElement.blur(); while (H().length > n0) key('z'); ok(flatV() === start, 'and the sheet is back where it began') }
+          { const e = q('.page [data-k="series"]'); e.focus(); e.value = series + ' '; e.dispatchEvent(new Event('input', {bubbles: true})); e.blur(); undoTop() }
+          ok(H().every(e => e.t && (e.l || []).every(x => x[0] && !/undefined|null|\.d\d|NaN/.test(x[0]))), `every entry has a readable name (${H().flatMap(e => e.l || []).map(x => x[0]).filter(x => !x || /undefined|null|\.d\d|NaN/.test(x))})`); ok(q('.page [data-k="series"]').value === series, 'the page shows it');
+        }
+        { // sounds, on a pretend speaker that writes down what it is asked to play
+          const heard = [], param = () => ({value: 0, setValueAtTime(v) { this.value = v; return this }, linearRampToValueAtTime() { return this }, exponentialRampToValueAtTime() { return this }, cancelScheduledValues() { return this }, setTargetAtTime(v) { this.top = Math.max(this.top || 0, v); return this }}), node = o => ({connect(x) { return x }, disconnect() {}, start() {}, stop() {}, gain: param(), frequency: param(), Q: param(), ...o});
+          const keepA = window.AudioContext; window.AudioContext = class { constructor() { this.currentTime = 0; this.sampleRate = 8000; this.state = 'running'; this.destination = node() } resume() { return Promise.resolve() } createGain() { return node() } createBiquadFilter() { return node() } createBuffer(a, n) { return {getChannelData: () => new Float32Array(n)} } createBufferSource() { heard.push('noise'); return node() } createOscillator() { const n = node(); heard.push(n.frequency); return n } }; Object.defineProperty(navigator, 'userActivation', {value: {hasBeenActive: true}, configurable: true});
+          const after = async go => { await wait(80); heard.length = 0; go(); await wait(80); return heard.map(x => x === 'noise' ? x : Math.round(x.value)).join() }, P = t => [...document.querySelectorAll('#points button')].find(b => b.textContent === t || b.getAttribute('aria-label') === t), chip = t => [...document.querySelectorAll('#pop button')].find(b => b.textContent === t), key = k => document.body.dispatchEvent(new KeyboardEvent('keydown', {key: k, ctrlKey: true, bubbles: true, cancelable: true}));
+          const s = {}; document.activeElement.blur(); s.spend = await after(() => P('Spend 1 Quantum').click()); s.undo = await after(() => key('z')); s.redo = await after(() => key('y')); s.back = await after(() => P('Regain 1 Quantum').click()); s.open = await after(() => P('Take damage').click()); s.hurt = await after(() => chip('2').click()); P('Heal').click(); s.heal = await after(() => chip('Everything').click());
+          { const i = q('#points .award input'); i.value = 1; s.earn = await after(() => q('#points .award button').click()); } s.dice = await after(() => P('Roll initiative').click()); s.close = await after(() => q('#pop .x').click()); s.tab = await after(() => [...document.querySelectorAll('#points [aria-label="Mode"] button')][1].click());
+          ok(Object.values(s).every(Boolean), `everything makes a sound (${JSON.stringify(s)})`); ok(new Set(Object.values(s)).size === Object.keys(s).length, `each its own (${JSON.stringify(s)})`);
+          { const put = (k, v) => { const e = q(`.page [data-k="${k}"]`); e.focus(); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.blur() }, rand = Math.random, look = () => ['at.0', 'at.acc0', 'at.dmg0', 'at.1'].map(k => { const e = q(`.page [data-k="${k}"]`); return e ? e.value : '-' }).join('|'), before = look(); put('at.0', 'Claws'); put('at.acc0', '3'); put('at.dmg0', '4d10 L'); await wait(60); Math.random = () => .75;
+            const roll = () => [...document.querySelectorAll('#pop button')].find(b => /^Roll damage/.test(b.textContent)), hit = s => /\b170\b/.test(s) && /noise/.test(s), swing = (put('at.0', 'Bat'), await wait(60), await after(() => q('.page .deeda').click())); q('#pop .x').click(); put('at.0', 'Revolver'); put('at.rng0', '30'); const bang = await after(() => q('.page .deeda').click()); ok(/,196,/.test(swing) && /,150,/.test(bang) && swing !== bang, `attacking swings, or bangs with a gun (${swing} / ${bang})`); await wait(60); const a = await after(() => roll().click()); ok(hit(a), `rolling damage lands with a thud (${a})`); q('#pop .x').click();
+            q('#home').click(); q('.page .deeda').click(); chip('2').click(); await wait(60); roll().click(); const b = await after(() => chip('3').click()); ok(hit(b), `with your own dice too (${b})`); q('#pop .x').click(); q('#home').click(); Math.random = rand; for (let i = 0; i < 30 && (look() !== before || q('.page [data-k="at.rng0"]').value); i++) { document.activeElement.blur(); key('z'); await wait(20) } ok(look() === before, `undo puts the sheet back (${look()})`); ok(/523.*659.*784.*1047/.test(s.heal), `healing chimes upward (${s.heal})`) }
+          { // powers whose damage is counted from successes, and the sound each kind makes
+            const rand = Math.random, set = (k, v) => { const e = q(`.page [data-k="${k}"]`); e.focus(); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); e.blur() }, text = () => q('#pop').innerText.replace(/\s+/g, ' '), was = q('.page [data-k="pow.0"]').value, seen = {}, past = () => JSON.parse(localStorage.getItem('aberrant-sheet:last')).hist.length, h0 = (document.activeElement.blur(), await wait(500), past());
+            const use = async name => { set('pow.0', name); await wait(60); const b = q('.page .deedp:not([hidden])'); if (!b) return ''; const word = b.textContent, s = await after(() => b.click()); seen[name] = s.replace(/\bnoise\b,?/g, ''); return word }, shut = () => { if (q('#pop')) q('#pop .x').click(); key('z') };
+            Math.random = () => .75; const mode = n => [...document.querySelectorAll('#points [aria-label="Mode"] button')][n].click(); set('pow.0', 'Quantum Bolt'); mode(0); await wait(60); q('#p1 [data-k="pow.d0"]').querySelectorAll('.hit')[0].dispatchEvent(new MouseEvent('click', {bubbles: true})); mode(1); await wait(60); try {
+            const w = await use('Mental Blast'), hits = parseInt(q('#pop .rolled b').textContent); ok(/^Attack/.test(w) && +q('#pop .dealt b').textContent === hits && /bashing/.test(text()), `Mental Blast works out its damage (${w}: ${text()})`);
+            [...document.querySelectorAll('#pop .dealt button')].find(b => b.textContent === '+').click(); ok(+q('#pop .dealt b').textContent === hits - 1, `less what the target resists (${text()})`); shut();
+            q('#home').click(); await use('Mental Blast'); ok(!q('#pop .dealt'), 'with your own dice it asks first'); chip('1').click(); ok(q('#pop .dealt b').textContent === '1', `then works it out (${text()})`); shut(); q('#home').click();
+            await use('Stun Attack'); { const h = parseInt(q('#pop .rolled b').textContent); ok(+q('#pop .dealt b').textContent > h && /stun/.test(text()), `Stun Attack adds your Quantum (${text()})`) } shut();
+            await use('Disintegration'); ok(/aggravated/.test(text()) && +q('#pop .dealt b').textContent > parseInt(q('#pop .rolled b').textContent), `so does Disintegration (${text()})`); shut();
+            await use('Quantum Bolt'); ok(/bashing/.test(text()) && /lethal/.test(text()), `Quantum Bolt asks which kind (${text()})`); shut();
+            for (const x of ['Force Field', 'Claws', 'Teleport', 'Healing', 'Flight', 'Shapeshift', 'Bioluminescence', 'Quantum Leech', 'Elemental Mastery']) { const w = await use(x); if (x === 'Force Field') ok(/^Use/.test(w), 'other powers still say Use'); shut() }
+            const heardBy = Object.entries(seen).filter(([, s]) => s); ok(heardBy.length >= 9 && new Set(heardBy.map(([, s]) => s)).size === heardBy.length, `each kind of power has its own sound (${JSON.stringify(seen)})`);
+            } catch (e) { ok(false, `power checks: ${e.stack.slice(0, 300)} (${q('#toast').textContent}; ${q('.page .deedp').textContent})`) } Math.random = rand; if (q('#pop')) q('#pop .x').click(); document.activeElement.blur(); await wait(500); for (let i = past() - h0; i > 0; i--) key('z'); await wait(500); ok(past() === h0 && q('.page [data-k="pow.0"]').value === was, `undo clears it all away (${past()}, ${h0})`) }
+          ok(!(await after(() => { const e = q('.page [data-k="series"]'); e.focus(); e.value += 'x'; e.dispatchEvent(new Event('input', {bubbles: true})) })), 'typing is quiet'); key('z'); document.activeElement.blur();
+          { const till = s => /2093/.test(s) && /3136/.test(s) && /noise/.test(s), head = q('#points .storehead'), was = head.getAttribute('aria-expanded'), i = q('#points .award input'); i.value = 5; q('#points .award button').click(); if (was !== 'true') q('#points .storehead').click();
+            [...document.querySelectorAll('#points .shoprow button')].find(b => b.getAttribute('aria-label') === 'Buy Quantum Pool').click(); const xs = await after(() => [...document.querySelectorAll('#pop button')].find(b => /^Buy for/.test(b.textContent)).click()); ok(till(xs), `the XP shop goes cha-ching (${xs})`); key('z'); key('z'); if (was !== 'true') q('#points .storehead').click(); if (q('#pop')) q('#pop .x').click();
+            [...document.querySelectorAll('.page button')].find(b => b.textContent === '+ Buy items').click(); const is = await after(() => q('#pop [aria-label^="Buy "],#pop [aria-label^="Add anyway"]').click()); ok(till(is), `and so does the item shop (${is})`); key('z'); if (q('#pop')) q('#pop .x').click(); key('z'); document.activeElement.blur() }
+          { const real = Math.random, luck = v => { Math.random = () => v }, press = t => [...document.querySelectorAll('#pop .chips button')].find(b => b.textContent === t).click(), own = t => { const i = q('#pop .own input'); i.value = t; q('#pop .own').requestSubmit() }, got = {}; q('#d20').click();
+            for (const s of [6, 10, 20]) { luck(.9999); got[s] = await after(() => press('D' + s)); ok(q('#pop .rolled').matches('.ace' + s) && q('#pop .cheer').textContent === `Perfect ${s}!`, `a perfect ${s} is celebrated (${q('#pop .rolled').textContent})`); await wait(400); ok(matchMedia('(prefers-reduced-motion: reduce)').matches || document.querySelectorAll('#sparks i').length > 9, `with sparks for a ${s}`) }
+            for (const s of [6, 20]) { luck(0); got['1 on ' + s] = await after(() => press('D' + s)); ok(q('#pop .rolled').matches('.flop') && !q('#pop .ace') && q('#pop .cheer').textContent === 'Natural 1!', `a 1 on a d${s} is gloomy (${q('#pop .rolled').textContent})`); await wait(400); ok(matchMedia('(prefers-reduced-motion: reduce)').matches || document.querySelectorAll('#sparks s').length > 9, 'with a rain cloud') }
+            luck(.5); const plain = await after(() => press('D20')); ok(!q('#pop .flop') && !q('#pop .ace') && !q('#pop .cheer') && new Set([plain, ...Object.values(got)]).size === 6, `each has its own sound and an ordinary roll has neither (${JSON.stringify(got)})`);
+            { let i = 0; Math.random = () => i++ ? 0 : .9999 } const some = await after(() => own('3d10')); ok(!q('#pop .ace') && q('#pop .rolled em').textContent === '10' && /3d10: 10, 1, 1/.test(q('#pop .rolled').textContent) && some !== plain, `one 10 among several glints (${q('#pop .rolled').innerHTML})`);
+            luck(.9999); own('2d20'); ok(q('#pop .cheer').textContent === 'All 20s!', 'all of them is perfect'); own('1d8'); ok(!q('#pop .cheer'), 'other dice are not'); luck(0); own('3d10'); ok(q('#pop .cheer').textContent === 'All 1s!' && q('#pop .rolled em.one'), 'nor is a handful of 1s'); luck(.9999); q('#pop .x').click();
+            P('Roll initiative').click(); ok(q('#pop .ace10'), 'rolls from the tracker celebrate too'); q('#pop .x').click(); Math.random = real; await wait(2600); ok(!q('#sparks'), 'the sparks clear themselves away') }
+          { const pg = q('#p1'), r = pg.getBoundingClientRect(), at = (t, x, y, el = pg) => el.dispatchEvent(new PointerEvent(t, {bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: t === 'pointermove' ? -1 : 0, clientX: r.left + x, clientY: r.top + y}));
+            q('#dock [data-t=draw]').click(); let during = ''; const all = await after(() => { at('pointerdown', 100, 100); for (let i = 1; i < 8; i++) at('pointermove', 100 + i * 9, 100 + i * 4); during = heard.join(); at('pointerup', 172, 132) });
+            ok(during === 'noise' && all === 'noise', `the pencil scratches while it draws, and that is all (${during} / ${all})`);
+            const rubbed = s => s === 'noise,noise,noise'; q('#dock [data-t=erase]').click(); const miss = await after(() => { at('pointerdown', 400, 300); at('pointermove', 440, 300); at('pointerup', 440, 300) }), gone = await after(() => { at('pointerdown', 130, 60); at('pointermove', 130, 180); at('pointerup', 130, 180) }); await wait(300); ok(rubbed(gone) && !miss, `rubbing out a drawing sounds like an eraser, and missing is quiet (${gone} / ${miss})`); key('z'); q('#dock [data-t=select]').click(); key('z') }
+          for (const s of ['#vboard', '#views button:last-child', '#views button']) { const h = await after(() => q(s).click()); ok(/^noise(,noise){3,}$/.test(h), `switching views ruffles a page (${s}: ${h})`) }
+          { const v = q('#vol'), was = v.value, set = async n => after(() => { v.value = n; v.dispatchEvent(new Event('input', {bubbles: true})); v.dispatchEvent(new Event('change', {bubbles: true})) }); ok(was === '50' && getComputedStyle(v).opacity === '1', 'a volume slider sits by the speaker'); ok(await set(80), 'moving it plays the new level'); ok(JSON.parse(localStorage.getItem('aberrant-sheet:volume')) === 80, 'and it is remembered'); ok(getComputedStyle(v).appearance === 'none' && v.style.getPropertyValue('--v') === '0.8', 'its track fills up to the handle'); await set(was) }
+          q('#sound').click(); ok(q('#sound').getAttribute('aria-pressed') === 'false' && !(await after(() => P('Spend 1 Quantum').click())), 'sounds can be turned off'); await wait(300); ok(getComputedStyle(q('#sound')).backgroundColor === 'rgb(196, 40, 31)' && /10px/.test(getComputedStyle(q('#sound')).boxShadow), 'and the button glows red while they are'); ok(getComputedStyle(q('#vol')).visibility === 'hidden', 'and the slider is put away'); ok(JSON.parse(localStorage.getItem('aberrant-sheet:sound')) === false, 'and stay off'); key('z'); ok(await after(() => q('#sound').click()), 'turning them on plays one'); window.AudioContext = keepA; delete navigator.userActivation;
+          const e = q('.page [data-k="series"]'); while (/x$/.test(e.value)) { e.value = e.value.slice(0, -1); e.dispatchEvent(new Event('input', {bubbles: true})) } { const i = q('#points .big input'); i.value = +i.value - 1; i.dispatchEvent(new Event('change', {bubbles: true})) }
+        }
+        { // the XP shop in the panel
+          const head = [...document.querySelectorAll('#points h2')].map(h => h.textContent); ok(head.includes('XP Shop') && !head.includes('Extras') && !head.includes('Taint') && !/Taint is/.test(panel()), `the panel has a shop, not Extras and Taint (${head})`);
+          const line = n => [...document.querySelectorAll('#points .shoprow')].find(e => e.dataset.n === n), go = n => line(n) && line(n).querySelector('button').click(), good = n => [...document.querySelectorAll('#pop .good')].find(e => e.querySelector('b').textContent === n);
+          const what = ['Quantum Pool', 'Initiative', 'Willpower', 'Quantum', 'Attribute', 'Ability', 'Specialty', 'Background', 'Mega-Attribute', 'Enhancement', 'Quantum power', 'Power Extra'], gone = what.filter(n => !line(n)); ok(!gone.length, `everything XP buys is there (${gone})`);
+          if (!gone.length) {
+            const xp = () => +q('#points .big').firstChild.value, n0 = xp(), v0 = V();
+            const shut2 = () => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+            { const tint = e => { const [r, g, b] = getComputedStyle(e).color.match(/[\d.]+/g).map(Number); return g > r && g > b ? 'green' : r > g && r > b ? 'red' : 'gray' }, cost = n => line(n).querySelector('.price');
+              ok(cost('Quantum Pool').textContent === '3 XP' && tint(cost('Quantum Pool')) === 'green' && tint(cost('Attribute')) === 'green' && /^from \d+ XP$/.test(cost('Attribute').textContent), `prices are green (${cost('Quantum Pool').textContent}, ${cost('Attribute').textContent})`);
+              ok([...document.querySelectorAll('#points .shoprow')].every(e => e.querySelector('svg')), 'everything has a picture'); go('Quantum power'); ok(tint(q('#pop .good .price')) === 'green' && /XP/.test(q('#pop .purse').textContent), 'and so are the lists, which show your XP'); shut();
+              const i = q('#points .award input'); i.value = 1; const n = q('#points .big').firstChild.value; ok(n === String(xp()), `the wallet shows what you have (${n})`); i.value = '' }
+            { const b = () => q('#points .storehead'), shelves = () => q('#points .shelves'), tall = () => shelves().getBoundingClientRect().height; ok(b(), 'the shop is a dropdown');
+              if (b()) { ok(b().getAttribute('aria-expanded') === 'false' && tall() < 1 && shelves().inert, `closed at first (${tall()})`); b().click(); await wait(50); ok(b().getAttribute('aria-expanded') === 'true' && tall() > 400 && !shelves().inert, `a click opens it (${tall()})`) } }
+            go('Quantum Pool'); buy('Buy for 3 XP').click(); ok(!q('#points .storehead') || q('#points .storehead').getAttribute('aria-expanded') === 'true', 'it stays open while you buy'); ok(V()['pool.b'] === (v0['pool.b'] || 0) + 1 && xp() === n0 - 3, `a pool point costs 3 (${xp()} from ${n0})`);
+            { const i = +q('[data-k="init"]').value; go('Initiative'); ok(buy(`Buy for ${i} XP`), `Initiative costs its rating (${q('#pop').textContent})`); buy('Buy for').click(); ok(+q('[data-k="init"]').value === i + 1, 'and goes up by 1') }
+            { const r = getComputedStyle(line('Attribute').querySelector('button')).borderRadius; ok(r === getComputedStyle(q('#points .award button')).borderRadius, `shop buttons are shaped like the others (${r})`) }
+            go('Ability'); { const bg = n => getComputedStyle(good(n).querySelector('button')).backgroundColor, lum = c => { const [r, g, b] = c.match(/[\d.]+/g).map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b }, clear = n => { const s = getComputedStyle(good(n).querySelector('button')), [a, b] = [lum(s.color), lum(s.backgroundColor)]; return (Math.max(a, b) + .05) / (Math.min(a, b) + .05) };
+              for (const m of ['light', 'dark']) { ok(bg('Brawl') !== bg('Gambling') && clear('Brawl') > 4.5 && clear('Gambling') > 4.5, `Raise and Add have their own readable colors (${m}: ${clear('Brawl').toFixed(1)}, ${clear('Gambling').toFixed(1)})`); document.documentElement.classList.toggle('dark') } } shut();
+            go('Attribute'); ok(good('Strength') && document.querySelectorAll('#pop .good').length === 9, 'you choose which attribute'); { const s = V()['a.Strength'] || 1; good('Strength').querySelector('button').click(); ok(buy(`Buy for ${s * 4} XP`), `at its own price (${q('#pop').textContent})`); buy('Buy for').click(); ok(V()['a.Strength'] === s + 1, 'and it goes up') }
+            go('Ability'); ok(good('Brawl') && good('Gambling'), 'abilities can be raised or added'); shut(); ok(!q('#pop'), 'and closed');
+            go('Background'); good('Allies').querySelector('button').click(); ok(buy('Buy for 2 XP') && /Allies/.test(q('#pop').textContent), 'a new background is bought with its first dot'); const lines = () => Object.keys(V()).filter(k => /^bg\.\d+$/.test(k) && V()[k]).length, had = lines(); shut2(); ok(lines() === had - 1 && !Object.values(V()).includes('Allies'), 'backing out leaves nothing behind'); ok(!/Allies/.test(JSON.stringify(JSON.parse(localStorage.getItem('aberrant-sheet:last')).hist.slice(-2))), 'not even in the history');
+            go('Background'); good('Allies').querySelector('button').click(); buy('Buy for 2 XP').click(); { const k = Object.keys(V()).find(k => V()[k] === 'Allies'); ok(k && V()[k.replace('.', '.d')] === 1, 'buying keeps it') }
+            go('Specialty'); ok(good('Brawl'), 'a specialty asks for its ability'); shut(); go('Quantum power'); ok(good('Warp') || good('Flight'), 'powers are listed'); shut();
+            const was = xp(); undoTop(); ok(xp() === was + 2, `and Undo gives the XP back (${was}, ${xp()})`); const said = []; for (let i = 0; i < 9 && xp() < n0; i++) said.push(undoTop()); { const gone = v => JSON.stringify(Object.entries(v).filter(([k, x]) => x && k !== 'buys' && String(x) !== '0').sort((a, b) => a[0] < b[0] ? -1 : 1)); const w = JSON.parse(gone(v0)), z = JSON.parse(gone(V())); ok(gone(v0) === gone(V()), `undoing every purchase leaves nothing behind (before ${JSON.stringify(w.filter(x => !z.some(y => '' + y === '' + x)))}, after ${JSON.stringify(z.filter(x => !w.some(y => '' + y === '' + x)))}, xp ${n0} to ${xp()}, ${said.join(' / ')})`) } { const k = Object.keys(V()).find(k => V()[k] === 'Allies'); if (k) type(k, '') }
+          }
+        }
+        ex().click(); chip('+ Area').click(); buy('Buy for 9').click(); shut(); [...q('#points [aria-label="Mode"]').children][0].click();
+        ok(nova() === '3 of 30', `experience is not charged to nova points as well (${nova()})`);
+        ex().click(); chip('Area ×').click(); shut(); q('#points [aria-label="Taint dots when nova points run out"]').children[1].click(); dots('pow.d0', 0); type('pow.0', ''); ok(ex().hidden, 'the button goes with the power');
+        document.querySelectorAll('#p1 .sm.rm').forEach(b => { if (/Quantum power 2/.test(b.getAttribute('aria-label'))) b.click() });
+      }
       type('pow.0', 'Flight'); dots('pow.d0', 1); ok(nova() === '3 of 30', `Flight is priced as level 2 from its name (${nova()})`);
-      ok(!/Choose a level/.test(panel()) && adv().querySelector('.pw'), 'a listed power is not asked about');
-      type('pow.0', 'Warp'); ok(nova() === '5 of 30' && picked(1) === '3', `renaming it changes the level (${nova()})`);
+      ok(!/Choose a level/.test(panel()) && !q('#points [aria-label^="Level of power"]'), 'a listed power is not asked about, and offers no level to change');
+      type('pow.0', 'Warp'); ok(nova() === '5 of 30' && picked(1) === null, `renaming it changes the level (${nova()})`);
       adv().querySelector('summary').click(); await wait(20); ok(adv().open, 'Advanced opens');
-      [...q('#points [aria-label="Level of power 1"]').children][0].click(); ok(nova() === '1 of 30' && adv().open, 'a level can be changed by hand, and Advanced stays open');
-      type('pow.0', 'Flight'); ok(nova() === '3 of 30', 'a different listed power goes back to the book level');
+      type('pow.0', 'Flight'); ok(nova() === '3 of 30' && adv().open, 'a different listed power has its own level, and Advanced stays open');
       type('pow.0', 'Glow Hands'); const own = q('#points [aria-label="Level of power 1"]');
-      ok(/Choose a level for Glow Hands/.test(panel()) && own && !own.closest('details'), 'a made-up power still asks, outside Advanced');
+      ok(/Choose a level for Glow Hands/.test(panel()) && own && !own.closest('details'), 'a made-up power still asks, outside Advanced'); own.children[2].click(); ok(nova() === '5 of 30' && picked(1) === '3', `and takes the level you choose (${nova()})`);
+      type('pow.0', 'Flight'); ok(nova() === '3 of 30' && !q('#points [aria-label^="Level of power"]'), 'which is dropped once it is a listed power');
       [...document.querySelectorAll('.plus')].find(b => b.textContent === '+ Power').click(); type('pow.0', 'Flight'); dots('pow.d0', 5); type('pow.1', 'Warp'); dots('pow.d1', 3); ok(nova() === '30 of 30' && !Object.keys(V()).some(k => /^tn/.test(k) && V()[k]), 'nothing is tainted while it fits');
       dots('pow.d1', 5); ok(nova() === '30 of 30' && V()['tn.pow.d1'] === 5 && !V()['tn.pow.d0'], `the fewest dots are tainted to fit (${nova()}, ${JSON.stringify(V())})`);
       const note = q('#points .auto'); ok(note && !note.closest('details') && /5 dots/.test(note.textContent) && /Warp/.test(note.textContent), `the panel says so (${note && note.textContent})`);
-      ok(/Taint is 5/.test(panel()), 'and shows the Taint');
+      ok(![...document.querySelectorAll('#points h2')].some(h => h.textContent === 'Taint') && !/Taint is/.test(panel()), 'without a Taint section');
       dots('pow.d1', 3); ok(!V()['tn.pow.d1'] && !q('#points .auto'), 'the taint goes away when it is not needed');
-      press('More Flight'); dots('pow.d1', 5); ok(V()['tn.pow.d0'] === 1 && !V()['tn.pow.d1'] && /over by/.test(panel()), 'after a change by hand, tainted dots are left alone');
-      [...document.querySelectorAll('#points button')].find(b => b.textContent === 'Choose for me').click(); ok(nova() === '30 of 30' && V()['tn.pow.d1'] === 5, 'Choose for me goes back to automatic');
+      press('More Flight'); dots('pow.d1', 5); ok(V()['tn.pow.d0'] === 1 && !V()['tn.pow.d1'] && V()['pow.d1'] === 3 && !/over by/.test(panel()), 'after a change by hand, tainted dots are left alone, and dots stop at the limit');
+      [...document.querySelectorAll('#points button')].find(b => b.textContent === 'Choose for me').click(); dots('pow.d1', 5); ok(nova() === '30 of 30' && V()['tn.pow.d1'] === 5, 'Choose for me goes back to automatic');
+      dots('pow.d1', 3); {   // full: 30 of 30, with bonus points still free
+        const red = () => [...document.querySelectorAll('#points .meter.stop')].map(m => m.querySelector('.row>span').firstChild.textContent).join(), bonus = () => [...document.querySelectorAll('#points .meter')].find(m => m.textContent.startsWith('Bonus')).querySelector('b').textContent;
+        const tainted = () => Object.keys(V()).some(k => /^tn/.test(k) && V()[k]); let was = 0;
+        dots('will', 10); ok(bonus() === '14 of 15' && V().will === 10 && !red(), `bonus points pay first (${bonus()}, ${V().will})`);
+        ok(nova() === '30 of 30' && !tainted(), 'and nova points are full');
+        dots('Strength.0.d', 5); ok(nova() === '30 of 30' && !tainted() && (V()['Strength.0.d'] || 0) === 3, `an ability stops at its free dots instead of tainting a power (${nova()}, ${V()['Strength.0.d']})`);
+        ok(red() === 'Bonus points,Nova points' && /another ability dot/.test(q('#points .stop').parentNode.textContent) && q('#pts').matches('.stop'), `what stopped you turns red (${red()})`);
+        press('More Extra Quantum Pool'); ok(!V()['pool.b'] && red() === 'Nova points', `Quantum Pool stops too (${red()})`);
+        dots('Strength.0.d', 2); ok(!red() && !q('#pts').matches('.stop'), 'the red goes once you change something else');
+        dots('pow.d1', 5); ok(V()['pow.d1'] === 5 && tainted(), 'powers can still be tainted to fit'); dots('will', 3); dots('Strength.0.d', 0);
+      }
       dots('pow.d0', 0); dots('pow.d1', 0); type('pow.0', ''); type('pow.1', ''); adv().querySelector('summary').click(); await wait(20); ok(!adv().open, 'Advanced closes');
     }
     q('#pts').click(); await wait(50);
@@ -163,9 +374,9 @@ addEventListener('load', async () => {
       put('Inventory 1 item', 'Grandfather\'s Old Cavalry Sabre'); const wide = box('Inventory 1 item').width;
       ok(f('Equip Inventory 1').hidden, 'no Equip button without damage');
       put('Inventory 1 damage', '5L'); const e = box('Equip Inventory 1'), n = box('Inventory 1 item'), y = box('Inventory 1 quantity');
-      ok(!f('Equip Inventory 1').hidden && e.left >= n.right - 1 && e.right <= y.left && Math.abs((e.top + e.bottom) / 2 - (n.top + n.bottom) / 2) < 4, `Equip is between the name and Qty (${n.right}, ${e.left}-${e.right}, ${y.left})`);
+      ok(!f('Equip Inventory 1').hidden && e.left >= n.right - 1 && e.right <= y.left && Math.abs((e.top + e.bottom) / 2 - (n.top + n.bottom) / 2) < 4, `Equip is at the end of the name (${n.right}, ${e.left}-${e.right}, ${y.left})`); { const b = f('Equip Inventory 1'), icon = x => x.querySelector('svg path') && !x.textContent && x.getBoundingClientRect().width < 30; ok(icon(b) && getComputedStyle(b).display === 'grid' && /v/.test(b.querySelector('path').getAttribute('d')), 'as a small +'); ok(getComputedStyle(b.querySelector('path')).stroke === getComputedStyle(b).color, 'in the same color as the other small buttons'); ok([...document.querySelectorAll('.uneq')].every(x => x.querySelector('svg path') && !/v/.test(x.querySelector('path').getAttribute('d')) && !x.textContent) && /inventory/i.test(await hover('[aria-label="Equip Inventory 1"]') + q('#tip').textContent), 'Unequip is a -, and hovering still says what they do'); q('#tip').hidden = true }
       ok(f('Inventory 1 item').scrollWidth <= f('Inventory 1 item').clientWidth + 1, 'a long name shrinks to stay clear of it');
-      put('Inventory 1 damage', ''); ok(Math.abs(box('Inventory 1 item').width - wide) < 1, 'the name gets its space back');
+      put('Inventory 1 damage', ''); ok(Math.abs(box('Inventory 1 item').width - wide) < 1, 'the name gets its space back'); put('Inventory 1 damage', '5L'); { const i = f('Inventory 1 item'), x = box('Inventory 1 item').right; i.focus(); i.blur(); ok(Math.abs(box('Inventory 1 item').right - x) < .5, 'and stays clear of the + after you click into it'); f('Equip Inventory 1').click(); if (q('#pop')) q('#pop button:not(.x)').click(); const u = q('.uneq:not([hidden])'); ok(u, 'equipping shows a -'); if (u) { const b = u.getBoundingClientRect(), a = q(`.page [data-k="at.${/\d+/.exec(u.getAttribute('aria-label'))[0] - 1}"]`).getBoundingClientRect(); ok(b.left >= a.right - 1 && Math.abs((b.top + b.bottom) / 2 - (a.top + a.bottom) / 2) < 5, `at the end of the weapon (${[a.right, b.left].map(Math.round)})`); u.click() } } put('Inventory 1 damage', '');
       put('Inventory 1 item', '') }
 
     // ---- a finalized character ----
@@ -175,7 +386,7 @@ addEventListener('load', async () => {
     ok(title() === 'Unnamed character', `no names yet (${title()})`);
     named('birth', 'Mara Quill'); ok(title() === 'Mara Quill', 'one name is the title on its own');
     named('nova', 'Vega'); ok(title() === 'Vega|Mara Quill', 'Nova name is the title and Birth name the subtitle');
-    await slide(); ok(usable('#new') && usable('#redit') && q('#redit').getBoundingClientRect().width >= 34, 'a finalized character gets the Edit symbol as well'); await slide();
+    { const go = async () => { q('#more').click(); q('#mfold').getAnimations({subtree: true}).forEach(a => a.finish()); await wait(20) }, on = s => shown(s) && getComputedStyle(q(s)).visibility === 'visible' && q(s).getBoundingClientRect().right <= q('#tray').getBoundingClientRect().right + 1; await go(); ok(on('#new') && on('#redit') && q('#redit').getBoundingClientRect().width >= 34, 'a finalized character gets the Edit symbol as well'); await go() }
     ok(!/finalized/i.test(q('#points').textContent), 'the panel no longer says Character finalized');
     button('#points', 'Edit').click(); ok(!q('#points .done') && !shown('#redit'), 'Edit goes back to creation'); q('#pts').click(); await wait(50);
 
@@ -328,8 +539,162 @@ addEventListener('load', async () => {
     q('#color').click(); ok(moves('#dpop'), 'the palette rises'); q('#color').click(); ok(moves('#dpop') && q('#dpop').childElementCount, 'and drops away with its colors');
     q('#shrink').click(); ok(moves('#grow'), 'the shrunk bar appears softly'); q('#grow').click(); ok(moves('#dbar'), 'and so does the full bar');
     { const was = document.documentElement.matches('.dark'); document.startViewTransition = f => { setTimeout(f, 60) }; q('#dark').click(); q('#dark').click(); await wait(300); delete document.startViewTransition; ok(document.documentElement.matches('.dark') === was && q('#dark').getAttribute('aria-pressed') === String(was), 'two quick clicks on dark mode cancel out') }
-    q('#more').click(); ok(moves('#fold'), 'the folder slides');
-    q('#vboard').click(); await wait(50); ok(moves('#board'), 'boards fade in'); q('#vsheet').click(); ok(moves('main'), 'and so does the sheet');
+    q('#gear').click(); ok(moves('#fold'), 'the folder slides');
+    { q('#pts').click(); [...document.querySelectorAll('#points [aria-label="Mode"] button')][1].click(); await wait(300); if (!q('#points .storehead')) [...document.querySelectorAll('#pop button')].filter(b => b.textContent === 'Finalize').forEach(b => b.click()); await wait(300);
+      const b = q('#points .storehead'); ok(b, 'the shop can open'); if (b) { b.click(); ok(moves('#points .shelves') && moves('#points .awning') && moves('#points .shoprow'), 'the awning unrolls and the items drop in'); document.getAnimations().forEach(a => a.finish()); q('#points .storehead').click(); ok(moves('#points .shelves'), 'and it folds away'); await wait(700) } [...document.querySelectorAll('#points [aria-label="Mode"] button')][0].click(); q('#pts').click(); await wait(300) }
+    { const flip = () => [...document.querySelectorAll('#pop .chip')].find(b => b.textContent === 'Coin').click(), said = () => (q('#pop .rolled').textContent.match(/Heads|Tails/g) || []).join(), real = Math.random; q('#d20').click(); Math.random = () => .8;
+      flip(); ok(moves('#pop .coin') && !said(), 'the coin spins before it says'); flip(); await wait(1500); ok(said() === 'Tails' && document.querySelectorAll('#pop .coin').length === 1, `then lands once, even when clicked twice (${said()})`);
+      flip(); [...document.querySelectorAll('#pop .chip')].find(b => b.textContent === 'D20').click(); await wait(1500); ok(!said() && !q('#pop .coin'), 'a die replaces a coin in the air'); Math.random = real; q('#pop .x').click(); await wait(300) }
+    q('#vboard').click(); await wait(50); ok(moves('#board'), 'boards fade in');
+    for (const row of ['#btabs', '#ktabs']) {
+      if (row === '#ktabs') { q('#vbook').click(); await wait(200) }
+      for (let i = 0; i < 2; i++) { q(row + ' .add').click(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})) } await wait(400);
+      const tabs = () => [...document.querySelectorAll(row + ' button:not(.add)')], names = () => tabs().map(b => b.textContent.slice(-1)).join('');
+      const mid = e => { const r = e.getBoundingClientRect(); return {clientX: r.left + r.width / 2, clientY: r.top + r.height / 2} }, send = (e, type, at) => e.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, isPrimary: true, ...at}));
+      ok(names() === '123', `three tabs in ${row} (${names()})`);
+      const a = tabs()[0], from = mid(a), to = mid(tabs()[2]); to.clientX += 12;
+      send(a, 'pointerdown', from); send(a, 'pointermove', {...from, clientX: from.clientX + 3}); ok(!a.matches('.drag'), 'a shaky click is not a drag');
+      send(a, 'pointermove', to); ok(a.matches('.drag') && Math.abs(mid(a).clientX - to.clientX) < 2, `the tab follows the pointer in ${row} (${mid(a).clientX} for ${to.clientX}, ${a.className})`); ok(names() === '231' && tabs().some(t => t !== a && t.getAnimations().length), `the others glide out of the way in ${row} (${names()})`);
+      send(a, 'pointerup', to); ok(a.getAnimations().length > 0, `the dropped tab glides into place in ${row}`); a.click(); ok(!q('#pop') && tabs()[2].textContent === a.textContent, 'letting go does not click it');
+      await wait(400); tabs()[0].click(); await wait(100); ok(names() === '231', `the new order stays in ${row} (${names()})`);
+      const f = tabs()[0]; f.focus(); f.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true})); ok(names() === '321' && document.activeElement === tabs()[1], `Shift and an arrow key move a tab in ${row} (${names()})`);
+      { const b = tabs()[0], s = mid(b), e = mid(tabs()[2]); send(b, 'pointerdown', s); send(b, 'pointermove', e); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); ok(names() === '321', `Escape puts it back in ${row} (${names()})`); send(b, 'pointerup', e); await wait(300) }
+    }
+    q('#vboard').click(); await wait(50); q('#vsheet').click(); ok(moves('main'), 'and so does the sheet');
+  } catch (e) { fails.push('error: ' + e.message) }
+  const out = document.createElement('pre'); out.id = 'result'; out.textContent = fails.length ? 'FAIL\n' + fails.join('\n') : 'PASS'; document.body.append(out);
+});
+</script>
+"""
+
+
+# A third page load: every line that takes a name offers the names you would expect.
+NAMES = r"""
+<script>
+addEventListener('load', async () => {
+  const fails = [], q = s => document.querySelector(s), ok = (pass, what) => { if (!pass) fails.push(what) }, wait = ms => new Promise(r => setTimeout(r, ms));
+  addEventListener('error', e => fails.push('page error: ' + e.message));
+  const F = k => q(`.page input[data-k="${k}"]`), V = k => JSON.parse(localStorage.getItem('aberrant-sheet:last')).v[k];
+  const list = () => [...document.querySelectorAll('#sug .it span')].map(x => x.textContent), on = () => { const x = q('#sug .it.on span'); return x && x.textContent };
+  const type = (k, t) => { const f = F(k); if (document.activeElement !== f) f.focus(); f.value = t; f.dispatchEvent(new Event('input', {bubbles: true})) };
+  const key = k => { const e = new KeyboardEvent('keydown', {key: k, bubbles: true, cancelable: true}); document.activeElement.dispatchEvent(e); return e.defaultPrevented };
+  const add = t => { [...document.querySelectorAll('.sm.plus')].find(b => b.textContent === t).click() };
+  const pick = n => { const x = [...document.querySelectorAll('#sug .it')].find(x => x.querySelector('span').textContent === n); if (!x) return ok(false, `${n} is offered (${list()})`); x.click() };
+  try {
+    ok(!q('datalist'), 'one kind of list everywhere, not the browser\'s own');
+    q('[data-k="a.Wits"]').querySelectorAll('.hit')[3].dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    F('mega.0').focus(); ok(list().length === 9 && list()[0] === 'Mega-Wits', `an empty Mega-Attribute line lists all nine, best attribute first (${list()})`);
+    type('mega.0', 'int'); ok(on() === 'Mega-Intelligence', `typing int finds Mega-Intelligence (${list()})`); ok(key('Enter') && V('mega.0') === 'Mega-Intelligence' && !q('#sug'), 'Enter takes it');
+    add('+ Mega-Attribute'); ok(document.activeElement === F('mega.1') && list().length === 8 && !list().includes('Mega-Intelligence'), 'a new line opens the list, without what you have');
+    type('mega.1', 'Mega-'); key('ArrowDown'); ok(list().length === 8, 'Mega- keeps the whole list'); key('Escape'); ok(!q('#sug') && F('mega.1').value === 'Mega-', 'Escape closes it and leaves the text');
+    type('mega.1', ''); F('mega.1').blur(); ok(!q('#sug'), 'leaving closes it');
+    const en = () => q('[aria-label="Mega-attribute 1 enhancement 1"]'); en().focus(); ok(list().includes('Eidetic Memory') && list().includes('Mental Prodigy (Engineering)') && !list().includes('Crush'), `enhancements fit the Mega-Attribute (${list()})`);
+    pick('Mental Prodigy (Engineering)'); ok(V('mega.0.b') === 'Mental Prodigy (Engineering)', 'and clicking one fills it in');
+    F('pow.0').focus(); { const w = [...document.querySelectorAll('#sug .it')], at = n => w.findIndex(x => x.textContent.startsWith(n)); ok(w.length > 50 && at('Flight') < at('Warp') && /Quantum/.test(w[at('Warp')].textContent) && !/Quantum/.test(w[at('Flight')].textContent), 'powers you can have come first, others say what Quantum they need') }
+    type('pow.0', 'Glow Hands'); ok(!q('#sug') && !key('ArrowLeft') && V('pow.0') === 'Glow Hands', 'your own names are left alone');
+    F('bg.0').focus(); ok(list().includes('Resources') && list().length === 12, 'backgrounds'); type('bg.0', 'res'); key('Enter');
+    F('nature').focus(); ok(list().includes('Visionary'), 'natures'); F('allegiance').focus(); ok(list().includes('Project Utopia'), 'allegiances'); F('ab.0').focus(); ok(list().length > 9, 'aberrations');
+    [...document.querySelectorAll('.sm.plus')].find(b => b.getAttribute('aria-label') === 'Add a specialty under Strength').click(); [...document.querySelectorAll('#pop button')].find(b => b.textContent === 'Brawl').click(); ok(list().includes('Grappling'), `specialties fit their ability (${list()})`); pick('Grappling');
+    F('at.0').focus(); type('at.0', 'kni'); ok(on() === 'Knife', `weapons on the attack lines (${list()})`); key('Enter'); ok(/Strength/.test(V('at.dmg0')) && /Melee/.test(V('at.acc0')), 'and picking one fills in its dice');
+    F('ar.0').focus(); type('ar.0', 'kev'); key('Enter'); ok(V('ar.0') === 'Kevlar vest' && V('ar.b0') === '2' && V('ar.l0') === '3', 'armor brings its ratings');
+    F('inv.0.n').focus(); type('inv.0.n', 'shot'); key('Enter'); ok(V('inv.0.n') === 'Shotgun' && V('inv.0.dmg') === '6d10 L' && V('inv.0.cost') === 2, 'shop items bring their details');
+    { const last = [...document.querySelectorAll('#p3 input')].filter(e => /^inv\.\d+\.n$/.test(e.dataset.k)).pop().dataset.k; F(last).focus(); type(last, 'x'); type(last, ''); const gone = q('#sug'), f = document.activeElement; ok(!gone || f.names, 'a list never outlives its line') }
+    add('+ Attack'); ok(list()[0] === 'Shotgun', `what you own comes first (${list().slice(0, 3)})`); pick('Shotgun'); ok(V('at.1') === 'Shotgun' && /Firearms/.test(V('at.acc1')) && !V('inv.0.n') && V('eq.at1'), 'and picking it equips it');
+    type('at.dmg0', 'mine'); type('at.0', 'swo'); key('Enter'); ok(V('at.0') === 'Sword' && V('at.dmg0') === 'mine', 'numbers you typed are never replaced');
+    { // rules details: the line under a power, attacks from powers, and the hover guides
+      const dots = (k, n) => q(`[data-k="${k}"]`).querySelectorAll('.hit')[n - 1].dispatchEvent(new MouseEvent('click', {bubbles: true}));
+      const guide = async sel => { document.activeElement.blur(); await wait(400); let t = ''; for (let n = 0; n < 4 && !t; n++) { const e = typeof sel === 'string' ? q(sel) : sel; document.body.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'})); e.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse', buttons: 0})); await wait(600); t = q('#tip').hidden ? '' : q('#tip').textContent } document.body.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'})); return t };
+      const under = i => q(`[data-k="pow.${i}.b"]`).value;
+      dots('a.Dexterity', 3); dots('quantum', 3); type('pow.0', 'Quantum Bolt'); key('Escape'); document.activeElement.blur(); ok(under(0) === '', 'nothing is worked out before the first dot'); dots('pow.d0', 2);
+      ok(/^4 dice/.test(under(0)) && under(0).includes('75 m') && under(0).includes('[9] + 8d10 B') && under(0).includes('[6] + 8d10 L'), `Quantum Bolt works out its own line (${under(0)})`);
+      ok(V('pow.0.b') === undefined, 'and nothing is stored, so it follows the dots'); dots('quantum', 4); ok(under(0).includes('[12]'), 'it follows Quantum');
+      type('pow.0.b', 'my own note'); document.activeElement.blur(); ok(under(0) === 'my own note', 'your own note stays'); type('pow.0.b', ''); document.activeElement.blur(); ok(under(0).includes('[12]'), 'clearing it brings the numbers back');
+      { const g = await guide('[data-k="pow.0"]'); ok(/2 quantum points/.test(g) && /Dexterity 3 \+ Quantum Bolt 2/.test(g) && /90 m/.test(g) && /page 216/.test(g), `the guide explains the power (${g})`) }
+      { const f = F('pow.0'); f.focus(); type('pow.0', 'Elemental Mastery'); key('Escape'); f.blur(); ok(V('pow.0') === 'Quantum Bolt', `a power you lack the Quantum for is put back (${V('pow.0')})`) }
+      { const open = document.body.classList.contains('pts'); if (!open) q('#pts').click(); q('#points [aria-label="Mega-Attributes and powers need high enough scores"]').children[0].click(); if (!open) q('#pts').click() }
+      type('pow.0', 'Elemental Mastery'); key('Escape'); document.activeElement.blur(); F('pow.0.b').focus(); ok(list().includes('Lethal Blast') && list().includes('Storm'), `powers with techniques offer them (${list()})`); pick('Storm'); type('pow.0.b', 'Storm, let'); key('Enter'); ok(V('pow.0.b') === 'Storm, Lethal Blast', `several fit on the line (${V('pow.0.b')})`);
+      { const g = await guide('[data-k="pow.0.b"]'); ok(/Lethal Blast/.test(g) && /Storm/.test(g) && !/Imprison/.test(g), `and the guide covers the ones you chose (${g})`) }
+      type('pow.0', 'Quantum Bolt'); key('Escape'); add('+ Attack'); const n = document.activeElement.dataset.k.slice(3); ok(list().includes('Punch') && list().includes('Quantum Bolt (lethal)'), `attacks include moves and your powers (${list().slice(0, 9)})`); pick('Quantum Bolt (lethal)'); document.activeElement.blur();
+      const cell = c => q(`[data-k="at.${c}${n}"]`).value; ok(cell('acc') === '4' && cell('dmg') === '8d10 L [8]' && cell('rng') === '90 m', `a power fills in its attack line (${cell('acc')}, ${cell('dmg')}, ${cell('rng')})`);
+      { // the dice roller
+        const kept = localStorage.getItem('aberrant-sheet:last'), chips = () => [...document.querySelectorAll('#pop .chip')], d = t => chips().find(b => b.textContent === t), out = () => q('#pop .rolled').textContent, big = () => +q('#pop .rolled b').textContent, real = Math.random;
+        const say = v => { const e = q('#pop [aria-label="Custom dice"]'); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.closest('form').requestSubmit() };
+        q('#d20').click(); ok(chips().map(b => b.textContent).join() === 'Coin,D6,D10,D20' && document.querySelectorAll('#pop input').length === 1, `it offers a coin, D6, D10 and D20, and one box (${chips().map(b => b.textContent)})`);
+        if (d('Coin')) {
+          const land = async () => { q('#pop .rolled').getAnimations({subtree: true}).forEach(a => a.finish()); await wait(30) };
+          Math.random = () => .2; d('Coin').click(); ok(/Heads/.test(out()), `heads (${out()})`);
+          Math.random = () => .8; d('Coin').click(); d('Coin').click(); await land(); ok(/Tails/.test(out()) && document.querySelectorAll('#pop .coin').length === 1, `tails, even when clicked twice (${out()})`);
+          d('Coin').click(); Math.random = () => .999999; d('D20').click(); await land(); ok(big() === 20 && !/Heads|Tails/.test(out()), 'rolling a die replaces a coin in the air'); Math.random = real;
+          const seen = new Set(); for (let i = 0; i < 300; i++) { d('D6').click(); seen.add(big()) } ok([...seen].sort().join() === '1,2,3,4,5,6', `a D6 gives 1 to 6 (${[...seen].sort()})`);
+          Math.random = () => .999999; say('3d5'); ok(big() === 15 && /3d5: 5, 5, 5/.test(out()), `3d5 rolls three (${out()})`); say(' 2 D 8 + 3 '); ok(big() === 19 && /2d8/.test(out()), `spaces, capitals and a bonus work (${out()})`); say('d37'); ok(big() === 37, 'so does one die'); say('6d10'); ok(/6 successes/.test(out()), `D10s count successes (${out()})`);
+          for (const bad of ['', 'abc', '3d1', '0d6', '3d', '5']) { say(bad); ok(/like 3d5/.test(out()) && !/NaN|undefined/.test(out()), `${bad || 'nothing'} is explained (${out()})`) } say('500d6'); ok(/100/.test(out()) && !/500d6:/.test(out()), 'and too many dice');
+          Math.random = real; q('#pop .x').click(); ok(localStorage.getItem('aberrant-sheet:last') === kept, 'and rolling changes nothing on the sheet') } else q('#pop .x').click();
+      }
+      { // everything has its own description
+        const bare = [], put = (k, v) => { type(k, v); key('Escape'); document.activeElement.blur() }, own = async (sel, re, what) => { const g = await guide(sel); ok(re.test(g), `${what} (${g})`) };
+        const every = (k, floor) => { const f = q(`.page [data-k="${k}"]`), was = f.value; f.focus(); type(k, ''); if (!q('#sug')) key('ArrowDown'); const n = document.querySelectorAll('#sug .it').length; if (n < floor) bare.push(`${k} offers ${n}`);
+          for (let i = 0; i < n; i++) { key('ArrowDown'); const s = q('#sug .it.on span'); if (!q('#sug > p')) bare.push(`${k}: ${s && s.textContent}`) } key('Escape'); type(k, was); key('Escape'); f.blur() };
+        for (const [k, n] of [['ab.0', 20], ['nature', 21], ['allegiance', 12], ['bg.0', 12], ['mega.0', 8], ['pow.0', 60], ['mv4.l', 6], ['at.0', 20], ['ar.0', 7], ['inv.0.n', 50]]) every(k, n);
+        ok(!bare.length, `every suggestion says what it is (${bare.length}: ${bare.slice(0, 12)})`);
+        put('ab.0', 'Scales'); await own('[data-k="ab.0"]', /Scales.*hardened/, 'aberrations are described'); put('ab.0', 'Scales, Fur'); await own('[data-k="ab.0"]', /hardened.*coat of hair/, 'two on a line too'); put('ab.0', 'Third eye'); await own('[data-k="ab.0"]', /Third eye.*Taint/, 'and your own keeps the general one');
+        put('nature', 'Rebel'); await own('[data-k="nature"]', /Rebel.*authority/, 'natures'); put('allegiance', 'Teragen'); await own('[data-k="allegiance"]', /Teragen.*beyond humanity/, 'allegiances');
+        { const s = [...document.querySelectorAll('#p1 input')].find(e => e.value === 'Grappling').dataset.k; await own(`[data-k="${s}"]`, /Brawl rolls.*grappling/, 'specialties') }
+        const at = q('[data-k="at.0"]').value; put('at.0', 'Kick'); await own('[data-k="at.0"]', /harder than a punch/, 'moves'); put('at.0', at);
+        await own('[data-k="hp.0"]', /Bruised.*Hardly/, 'health levels'); await own('[data-k="ar.0"]', /bullet-resistant/, 'armor');
+        await own([...document.querySelectorAll('.sm.plus')].find(b => /^Add an ability under Wits/.test(b.getAttribute('aria-label'))), /ability of your own/, 'buttons on the sheet'); await own('[data-t="ADVANTAGES"]', /powers/, 'every heading');
+        const open = document.body.classList.contains('pts'); if (!open) q('#pts').click(); q('#points details').open = true; await wait(300);
+        await own([...document.querySelectorAll('#points .step>span')].find(e => e.textContent.startsWith('Free ability dots')), /23/, 'house rules'); await own('#points .meter li', /./, 'receipts'); await own('#points .fin button', /experience/, 'and the panel buttons'); if (!open) q('#pts').click();
+        await own('#dock [aria-label="Erase"]', /drawing/i, 'drawing tools'); put('ab.0', ''); ok(!q('.sm[title]'), 'and no button shows a second, plain tip');
+      }
+      { // Extras and defenses change the numbers
+        const ex = (off, on) => { q('#p1 .sm.ext').click(); for (const t of [off && off + ' ×', on && '+ ' + on]) if (t) [...document.querySelectorAll('#pop .chip')].find(b => b.textContent === t).click(); q('#pop .x').click() };
+        const row = () => `${cell('acc')}, ${cell('dmg')}, ${cell('rng')}`, soak = k => +q(`[data-k="${k}"]`).value, pow = (nm, i) => { type('pow.0', nm); key('Escape'); document.activeElement.blur() };
+        type('pow.0.b', ''); document.activeElement.blur(); ex('', 'Increased Range'); ok(cell('rng') === '180 m' && under(0).includes('180 m'), `Increased Range doubles the range everywhere (${row()} / ${under(0)})`);
+        { const g = await guide('[data-k="pow.0"]'); ok(/180 m, or as far as you can see/.test(g), `and the guide says how far it can stretch (${g})`) }
+        ex('Increased Range', 'Area'); ok(cell('rng') === '90 m' && cell('acc') === '6' && under(0).includes('30 m radius') && /^6 dice/.test(under(0)), `Area gives a radius and 2 dice to hit (${row()} / ${under(0)})`);
+        ex('Area', 'Aggravated'); ok(/^4 \+ successes, aggravated/.test(cell('dmg')) && cell('acc') === '4' && /\[4\] \+ successes, aggravated/.test(under(0)), `Aggravated changes the damage (${row()} / ${under(0)})`);
+        ex('Aggravated'); ok(cell('dmg') === '8d10 L [8]' && cell('rng') === '90 m', `taking it off puts the line back (${row()})`);
+        type('at.rng' + n, '5 m'); document.activeElement.blur(); ex('', 'Increased Range'); ok(cell('rng') === '5 m', 'a number you typed is left alone'); ex('Increased Range');
+        pow('Boost'); ex('', 'Range'); ok(under(0).includes('20 m'), `Range turns touch into meters (${under(0)})`); ex('Range');
+        const b = soak('soakb'), l = soak('soakl'); pow('Armor'); ok(soak('soakb') === b + 6 && soak('soakl') === l + 6, `the Armor power adds to Soak (${b} to ${soak('soakb')}, ${l} to ${soak('soakl')})`);
+        { const g = await guide('[data-k="soakb"]'); ok(/Armor power 6/.test(g), `and Soak shows it (${g})`) } ok(q('.sm.ff').hidden, 'there is no Force Field button without the power');
+        pow('Force Field'); ok(soak('soakb') === b && !q('.sm.ff').hidden, 'a Force Field adds nothing until it is up'); q('.sm.ff').click(); [...document.querySelectorAll('#pop .chip')].find(x => x.textContent === '3').click();
+        ok(soak('soakb') === b + 10 && soak('soakl') === l + 10 && /\+10/.test(q('.sm.ff').textContent), `up, it adds Quantum and 2 a success (${soak('soakb')}, ${q('.sm.ff').textContent})`);
+        [...document.querySelectorAll('#pop button')].find(x => x.textContent === 'Take it down').click(); ok(soak('soakb') === b, 'and comes down again'); if (q('#pop')) q('#pop .x').click(); pow('Quantum Bolt'); type('at.rng' + n, ''); document.activeElement.blur();
+        type('at.rng' + n, '90 m'); document.activeElement.blur();
+        { // what goes on paper
+          const css = [...document.styleSheets].flatMap(s => [...s.cssRules]).filter(r => r.media && r.media.mediaText === 'print').flatMap(r => [...r.cssRules]).filter(r => /visibility: ?hidden/.test(r.cssText) && r.selectorText).map(r => r.selectorText).join() || 'nothing';
+          const blank = k => q(`.page [data-k="${k}"]`).matches(css), lines = re => [...document.querySelectorAll('.page input')].filter(e => re.test(e.dataset.k)).length, saved = () => JSON.stringify(Object.fromEntries(Object.entries(localStorage))), gear = () => [...document.querySelectorAll('#p3 input[data-k$=".n"]')].map(e => e.value).filter(Boolean);
+          const was = saved(), had = [lines(/^at\.\d/), lines(/^pow\.\d+$/), lines(/^Strength\.\d+$/)], kit = gear(), names = ['at', 'ar'].flatMap(t => [...document.querySelectorAll('.page input')].filter(e => new RegExp(`^${t}\\.\\d+$`).test(e.dataset.k) && e.value).map(e => e.value));
+          dispatchEvent(new Event('beforeprint'));
+          const n = [/^at\.\d+$/, /^ar\.\d+$/, /^bg\.\d+$/, /^mega\.\d+$/, /^pow\.\d+$/, /^ab\.\d+$/].map(lines); ok(n.every((x, i) => x >= [5, 5, 5, 10, 10, 4][i]), `paper has spare lines to write on (${n})`);
+          ok(lines(/^Strength\.\d+$/) >= 1 && lines(/^Dexterity\.\d+$/) >= 2, 'and spare ability lines');
+          const open = ['init', 'walk', 'run', 'sprint', 'mv4', 'soakb', 'soakl', 'xp', 'at.0', 'at.acc0', 'at.dmg0', 'ar.0', 'ar.b0'].filter(k => !blank(k)); ok(!open.length, `numbers that change stay off paper (${open})`);
+          ok([...document.querySelectorAll('#p1 [data-k$=".n"]')].every(e => e.matches(css)) && [...document.querySelectorAll('.page text')].filter(e => / left$| mass /.test(e.textContent)).every(e => e.matches(css)), 'dice pools and totals too'); ok(!blank('hp.0.p') && !blank('pow.0') && !blank('nova'), 'the rest prints');
+          const g = gear(), lost = names.filter(x => !g.includes(x)); ok(names.length > 1 && !lost.length, `attacks and armor are listed in the inventory (${names} / ${g})`);
+          { const i = [...document.querySelectorAll('#p3 input[data-k$=".n"]')].find(e => /^Quantum Bolt/.test(e.value)); ok(i && /d10/.test(q(`[data-k="${i.dataset.k.replace(/n$/, 'dmg')}"]`).value) && /90 m/.test(q(`[data-k="${i.dataset.k.replace(/n$/, 'det')}"]`).value), `with their damage and range (${i && q(`[data-k="${i.dataset.k.replace(/n$/, 'dmg')}"]`).value} / ${i && q(`[data-k="${i.dataset.k.replace(/n$/, 'det')}"]`).value})`) }
+          ok(saved() === was, 'and nothing is saved while printing');
+          dispatchEvent(new Event('afterprint')); ok(saved() === was && String([lines(/^at\.\d/), lines(/^pow\.\d+$/), lines(/^Strength\.\d+$/)]) === String(had) && String(gear()) === String(kit), 'afterwards the sheet is as it was'); }
+        type('at.rng' + n, ''); document.activeElement.blur();
+      }
+      { const g = await guide(`[data-k="at.dmg${n}"]`); ok(/8 levels/.test(g) && /up to 5/.test(g) && /soak/i.test(g) && /7 or/.test(g), `the damage guide shows the working (${g})`) }
+      { const g = await guide('[data-k="ar.0"]'); ok(/Kevlar/.test(g) && /torso/i.test(g) && /10/.test(g), `armor shows its attributes (${g})`) }
+      type('inv.0.n', 'Rifle'); key('Escape'); { const g = await guide('[data-k="inv.0.n"]'); ok(/200 m/.test(g) && /5\+1/.test(g) && /2 extra dice/.test(g), `items show their attributes (${g})`) }
+      { // what each dot means
+        const scale = async sel => { await guide(sel); return [...document.querySelectorAll('#tip .dot')].map(r => (r.matches('.at') ? '*' : '') + r.textContent) };
+        const has = async (sel, n, at, re, what) => { const s = await scale(sel), on = s.findIndex(x => x[0] === '*') + 1; ok(s.length === n && on === at && re.test(s.join(' / ')), `${what} (${s.join(' / ')})`) };
+        dots('a.Strength', 3); await has('[data-k="a.Strength"]', 5, 3, /\*●●●Strong.*100 kg/, 'attributes explain all five dots and mark yours');
+        dots('Dexterity.0.d', 2); await has('[data-k="Dexterity.0.d"]', 5, 2, /\*●●Practiced/, 'so do abilities');
+        await has('[data-k="Dexterity.1"]', 5, 0, /Novice/, 'an ability without dots marks none');
+        { const i = [...document.querySelectorAll('[data-k^="Intelligence."]')].find(e => e.value === 'Linguistics').dataset.k; await has(`[data-k="${i}"]`, 5, 0, /5 more language families/, 'Linguistics has its own scale') }
+        type('bg.0', 'Resources'); key('Escape'); dots('bg.d0', 3); await has('[data-k="bg.0"]', 5, 3, /\*●●●.*\$250,000/, 'so do backgrounds'); await has('[data-k="bg.d0"]', 5, 3, /\$2,500/, 'over the dots too');
+        await has('[data-k="mega.0"]', 5, 0, /./, 'and Mega-Attributes'); await has('[data-k="quantum"]', 10, 4, /\*4.*28/, 'Quantum goes to ten'); await has('[data-k="will"]', 10, 3, /Unbreakable/, 'and Willpower');
+        await has('[data-t="TAINT"]', 8, 0, /1–3.*4.*1 aberration/, 'Taint groups the ratings that mean the same');
+        await has('[data-k="pow.0"]', 5, 2, /\*●●4 dice, 90 m, \[12\] \+ 8d10 B/, 'powers work out every dot');
+      }
+      add('+ Attack'); { const n = document.activeElement.dataset.k.slice(3); pick('Punch'); document.activeElement.blur(); ok(/^\d+d10 B$/.test(q(`[data-k="at.dmg${n}"]`).value), 'a punch works out from Strength') }
+    }
+    document.activeElement.blur(); q('#vbook').click(); for (let i = 0; i < 50 && !q('#ktabs .add'); i++) await wait(50); q('#ktabs .add').click(); { const c = [...document.querySelectorAll('#pop .chip')].find(b => b.textContent === 'Session notes'); ok(c, 'new books suggest names'); c.click() } ok(q('#pop') && q('#ktabs .on').textContent === 'Session notes', 'without closing the window');
   } catch (e) { fails.push('error: ' + e.message) }
   const out = document.createElement('pre'); out.id = 'result'; out.textContent = fails.length ? 'FAIL\n' + fails.join('\n') : 'PASS'; document.body.append(out);
 });
@@ -357,21 +722,28 @@ def main():
         sys.exit("Chrome wasn't found. Set CHROME to its path.")
     sheet = newest_sheet()
     head, tail = sheet.read_text(encoding="utf-8").rsplit("</body>", 1)
-    failed = False
-    # the main checks run with "reduce motion" on, so every change is finished as soon as it is made
-    for name, script, flags in (("checks", CHECKS, ["--force-prefers-reduced-motion"]), ("motion", MOTION, [])):
+
+    def check(name, script, flags):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             page = Path(tmp, "sheet.html")
             page.write_text(head + script + "</body>" + tail, encoding="utf-8")
             run = subprocess.run(
                 [chrome, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={Path(tmp, 'profile')}",
-                 "--host-resolver-rules=MAP * ~NOTFOUND", "--window-size=1500,1000", "--virtual-time-budget=30000", *flags,
+                 "--host-resolver-rules=MAP * ~NOTFOUND", "--window-size=1500,1000", "--virtual-time-budget=60000", *flags,
                  "--dump-dom", page.as_uri()],
                 capture_output=True, text=True, encoding="utf-8", timeout=90)
         found = re.search(r'<pre id="result">(.*?)</pre>', run.stdout, re.S)
         result = html.unescape(found[1]) if found else "FAIL\nthe checks never finished\n" + run.stderr[-1000:]
-        print(f"{sheet.name}, {name}: {result}")
-        failed |= result != "PASS"
+        return f"{sheet.name}, {name}: {result}", result != "PASS"
+
+    # most checks run with "reduce motion" on, so every change is finished as soon as it is made; the page loads run side by side
+    calm = ["--force-prefers-reduced-motion"]
+    with ThreadPoolExecutor() as pool:
+        done = [pool.submit(check, *job) for job in (("checks", CHECKS, calm), ("names", NAMES, calm), ("motion", MOTION, []))]
+        results = [d.result() for d in done]
+    sys.stdout.reconfigure(encoding="utf-8")
+    print("\n".join(text for text, _ in results))
+    failed = any(bad for _, bad in results)
     sys.exit(failed)
 
 
